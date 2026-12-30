@@ -358,3 +358,304 @@ export function exportAnnotationsToMarkdown(
   return lines.join('\n');
 }
 
+const VALID_ANNOT_TYPES = new Set([
+  'highlight',
+  'underline',
+  'strikethrough',
+  'note',
+  'text',
+  'freehand',
+  'rectangle',
+  'circle',
+  'arrow',
+  'line',
+  'stamp',
+  'redact',
+  'image',
+  'signature',
+]);
+
+export function parseImportedAnnotationsJson(
+  rawJson: string,
+  maxPageCount: number
+): PdfAnnotation[] {
+  const parsed = JSON.parse(rawJson);
+  const rawList: unknown[] = Array.isArray(parsed)
+    ? parsed
+    : parsed && typeof parsed === 'object' && Array.isArray((parsed as any).annotations)
+    ? (parsed as any).annotations
+    : (() => {
+        throw new Error('JSON must contain an annotations array.');
+      })();
+
+  const result: PdfAnnotation[] = [];
+  const safeMaxPage = Math.max(1, maxPageCount);
+
+  for (let i = 0; i < rawList.length; i++) {
+    const item = rawList[i] as any;
+    if (!item || typeof item !== 'object' || !VALID_ANNOT_TYPES.has(String(item.type))) {
+      continue;
+    }
+    const pageNum = Math.min(safeMaxPage, Math.max(1, Math.round(Number(item.pageNumber) || 1)));
+    result.push({
+      id: typeof item.id === 'string' && item.id ? item.id : `imp-${Date.now()}-${i}`,
+      pageNumber: pageNum,
+      type: item.type,
+      color: typeof item.color === 'string' ? item.color : '#facc15',
+      opacity: typeof item.opacity === 'number' ? Math.min(1, Math.max(0.1, item.opacity)) : 0.85,
+      strokeWidth: typeof item.strokeWidth === 'number' ? Math.max(1, item.strokeWidth) : 2,
+      x: clampNormCoord(Number(item.x) || 0),
+      y: clampNormCoord(Number(item.y) || 0),
+      width: Math.min(1, Math.max(0.01, Number(item.width) || 0.1)),
+      height: Math.min(1, Math.max(0.01, Number(item.height) || 0.05)),
+      rects: Array.isArray(item.rects) ? item.rects : undefined,
+      points: Array.isArray(item.points) ? item.points : undefined,
+      text: typeof item.text === 'string' ? item.text : undefined,
+      stampLabel: typeof item.stampLabel === 'string' ? item.stampLabel : undefined,
+      stampSubtext: typeof item.stampSubtext === 'string' ? item.stampSubtext : undefined,
+      imageDataUrl: typeof item.imageDataUrl === 'string' ? item.imageDataUrl : undefined,
+      fontFamily: typeof item.fontFamily === 'string' ? item.fontFamily : undefined,
+      fontSize:
+        typeof item.fontSize === 'number' && Number.isFinite(item.fontSize)
+          ? Math.min(48, Math.max(8, Math.round(item.fontSize)))
+          : undefined,
+      fontBold: typeof item.fontBold === 'boolean' ? item.fontBold : undefined,
+      fontItalic: typeof item.fontItalic === 'boolean' ? item.fontItalic : undefined,
+      textAlign:
+        item.textAlign === 'left' || item.textAlign === 'center' || item.textAlign === 'right'
+          ? item.textAlign
+          : undefined,
+      backgroundColor:
+        typeof item.backgroundColor === 'string' ? item.backgroundColor : undefined,
+      author: typeof item.author === 'string' ? item.author : 'Imported',
+      createdAt: typeof item.createdAt === 'string' ? item.createdAt : new Date().toISOString(),
+    });
+  }
+
+  return result;
+}
+
+export function sanitizeSafeExternalUrl(raw: string | undefined): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'mailto:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function formatDocumentTextExport(
+  fileName: string,
+  pages: Array<{ pageNumber: number; text: string }>,
+  format: 'txt' | 'md'
+): string {
+  const sorted = [...pages].sort((a, b) => a.pageNumber - b.pageNumber);
+  if (format === 'txt') {
+    const header = `${fileName}\nPages: ${sorted.length}\nExported: ${new Date().toISOString().slice(0, 10)}\n`;
+    const body = sorted
+      .map((p) => {
+        const content = p.text.trim() || '[No selectable text on this page]';
+        return `\n--- Page ${p.pageNumber} ---\n\n${content}`;
+      })
+      .join('\n');
+    return `${header}${body}\n`;
+  }
+
+  const lines: string[] = [
+    `# ${fileName}`,
+    '',
+    `- **Pages**: ${sorted.length}`,
+    `- **Exported**: ${new Date().toISOString().slice(0, 10)}`,
+    '',
+  ];
+  for (const p of sorted) {
+    lines.push(`## Page ${p.pageNumber}`);
+    lines.push('');
+    lines.push(p.text.trim() || '_No selectable text on this page._');
+    lines.push('');
+  }
+  return lines.join('\n');
+}
+
+export interface PageTextDiffResult {
+  pageNumber: number;
+  status: 'identical' | 'modified' | 'added-only' | 'removed-only';
+  similarity: number; // 0..100
+  addedCount: number;
+  removedCount: number;
+  addedSample: string[];
+  removedSample: string[];
+  summary: string;
+}
+
+function tokenizeWords(text: string): string[] {
+  return text
+    .replace(/\s+/g, ' ')
+    .trim()
+    .split(' ')
+    .filter(Boolean);
+}
+
+/**
+ * Pure, fast per-page text diff helper using word multiset delta.
+ * Decoupled for unit testing and instant offline PDF comparison summaries.
+ */
+export function compareDocumentPages(
+  pagesA: Array<{ pageNumber: number; text: string }>,
+  pagesB: Array<{ pageNumber: number; text: string }>
+): PageTextDiffResult[] {
+  const mapA = new Map<number, string>();
+  const mapB = new Map<number, string>();
+  let maxPage = 0;
+
+  for (const p of pagesA) {
+    mapA.set(p.pageNumber, p.text ?? '');
+    if (p.pageNumber > maxPage) maxPage = p.pageNumber;
+  }
+  for (const p of pagesB) {
+    mapB.set(p.pageNumber, p.text ?? '');
+    if (p.pageNumber > maxPage) maxPage = p.pageNumber;
+  }
+
+  const results: PageTextDiffResult[] = [];
+  for (let pageNumber = 1; pageNumber <= maxPage; pageNumber++) {
+    const hasA = mapA.has(pageNumber);
+    const hasB = mapB.has(pageNumber);
+    const textA = (mapA.get(pageNumber) ?? '').replace(/\s+/g, ' ').trim();
+    const textB = (mapB.get(pageNumber) ?? '').replace(/\s+/g, ' ').trim();
+
+    if (!hasA && hasB) {
+      const wordsB = tokenizeWords(textB);
+      results.push({
+        pageNumber,
+        status: 'added-only',
+        similarity: 0,
+        addedCount: wordsB.length,
+        removedCount: 0,
+        addedSample: wordsB.slice(0, 8),
+        removedSample: [],
+        summary: `Page only exists in right document (${wordsB.length} words).`,
+      });
+      continue;
+    }
+
+    if (hasA && !hasB) {
+      const wordsA = tokenizeWords(textA);
+      results.push({
+        pageNumber,
+        status: 'removed-only',
+        similarity: 0,
+        addedCount: 0,
+        removedCount: wordsA.length,
+        addedSample: [],
+        removedSample: wordsA.slice(0, 8),
+        summary: `Page only exists in left document (${wordsA.length} words).`,
+      });
+      continue;
+    }
+
+    if (textA === textB) {
+      results.push({
+        pageNumber,
+        status: 'identical',
+        similarity: 100,
+        addedCount: 0,
+        removedCount: 0,
+        addedSample: [],
+        removedSample: [],
+        summary: 'No text differences detected.',
+      });
+      continue;
+    }
+
+    const wordsA = tokenizeWords(textA);
+    const wordsB = tokenizeWords(textB);
+    const countA = new Map<string, number>();
+    const countB = new Map<string, number>();
+    for (const w of wordsA) countA.set(w, (countA.get(w) ?? 0) + 1);
+    for (const w of wordsB) countB.set(w, (countB.get(w) ?? 0) + 1);
+
+    let shared = 0;
+    const removedWords: string[] = [];
+    for (const [w, cA] of countA.entries()) {
+      const cB = countB.get(w) ?? 0;
+      shared += Math.min(cA, cB);
+      if (cA > cB) {
+        const diff = cA - cB;
+        for (let i = 0; i < Math.min(diff, 3); i++) removedWords.push(w);
+      }
+    }
+
+    const addedWords: string[] = [];
+    for (const [w, cB] of countB.entries()) {
+      const cA = countA.get(w) ?? 0;
+      if (cB > cA) {
+        const diff = cB - cA;
+        for (let i = 0; i < Math.min(diff, 3); i++) addedWords.push(w);
+      }
+    }
+
+    const total = Math.max(1, wordsA.length + wordsB.length);
+    const similarity = Math.round(((2 * shared) / total) * 100);
+    const removedCount = Math.max(0, wordsA.length - shared);
+    const addedCount = Math.max(0, wordsB.length - shared);
+
+    results.push({
+      pageNumber,
+      status: 'modified',
+      similarity,
+      addedCount,
+      removedCount,
+      addedSample: addedWords.slice(0, 8),
+      removedSample: removedWords.slice(0, 8),
+      summary: `${addedCount} added, ${removedCount} removed word${removedCount === 1 ? '' : 's'} (${similarity}% match).`,
+    });
+  }
+
+  return results;
+}
+
+export function formatCompareReportMarkdown(
+  leftName: string,
+  rightName: string,
+  diffs: PageTextDiffResult[]
+): string {
+  const modified = diffs.filter((d) => d.status !== 'identical');
+  const lines: string[] = [
+    '# PDF Comparison Report',
+    '',
+    `- **Left Document**: ${leftName}`,
+    `- **Right Document**: ${rightName}`,
+    `- **Pages Compared**: ${diffs.length}`,
+    `- **Pages with Differences**: ${modified.length}`,
+    `- **Generated**: ${new Date().toISOString().slice(0, 10)}`,
+    '',
+  ];
+
+  if (modified.length === 0) {
+    lines.push('_All compared pages contain identical extracted text._');
+    return lines.join('\n');
+  }
+
+  lines.push('## Page Summary');
+  lines.push('');
+  for (const d of diffs) {
+    lines.push(`- **Page ${d.pageNumber}** (${d.status}): ${d.summary}`);
+    if (d.addedSample.length > 0) {
+      lines.push(`  - Added: ${d.addedSample.map((w) => `\`${w}\``).join(', ')}`);
+    }
+    if (d.removedSample.length > 0) {
+      lines.push(`  - Removed: ${d.removedSample.map((w) => `\`${w}\``).join(', ')}`);
+    }
+  }
+  lines.push('');
+  return lines.join('\n');
+}
+
+

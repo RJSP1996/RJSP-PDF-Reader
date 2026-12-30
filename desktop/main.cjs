@@ -398,3 +398,173 @@ ipcMain.handle('rjsp:set-context-menu', async (_e, enabled) => {
 });
 
 ipcMain.handle('rjsp:get-version', async () => versionMeta.version);
+
+// Installed Computer Fonts Scanner & Safe Reader
+function getAllowedFontDirectories() {
+  const dirs = [];
+  if (process.platform === 'win32') {
+    const winDir = process.env.WINDIR || 'C:\\Windows';
+    dirs.push(path.join(winDir, 'Fonts'));
+    if (process.env.LOCALAPPDATA) {
+      dirs.push(path.join(process.env.LOCALAPPDATA, 'Microsoft', 'Windows', 'Fonts'));
+    }
+  } else if (process.platform === 'darwin') {
+    dirs.push('/System/Library/Fonts', '/Library/Fonts');
+    if (process.env.HOME) dirs.push(path.join(process.env.HOME, 'Library', 'Fonts'));
+  } else {
+    dirs.push('/usr/share/fonts', '/usr/local/share/fonts');
+    if (process.env.HOME) dirs.push(path.join(process.env.HOME, '.local', 'share', 'fonts'));
+  }
+  return dirs.filter((d) => {
+    try {
+      return d && fs.existsSync(d) && fs.statSync(d).isDirectory();
+    } catch {
+      return false;
+    }
+  });
+}
+
+function parseTrueTypeNameTable(filePath) {
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const header = Buffer.alloc(12);
+      if (fs.readSync(fd, header, 0, 12, 0) < 12) return null;
+      const numTables = header.readUInt16BE(4);
+      if (numTables > 128) return null;
+      const tableDir = Buffer.alloc(numTables * 16);
+      if (fs.readSync(fd, tableDir, 0, numTables * 16, 12) < numTables * 16) return null;
+
+      let nameOffset = -1;
+      let nameLength = 0;
+      for (let i = 0; i < numTables; i++) {
+        const off = i * 16;
+        const tag = tableDir.toString('ascii', off, off + 4);
+        if (tag === 'name') {
+          nameOffset = tableDir.readUInt32BE(off + 8);
+          nameLength = tableDir.readUInt32BE(off + 12);
+          break;
+        }
+      }
+      if (nameOffset < 0 || nameLength <= 6 || nameLength > 1024 * 512) return null;
+
+      const nameBuf = Buffer.alloc(nameLength);
+      if (fs.readSync(fd, nameBuf, 0, nameLength, nameOffset) < 6) return null;
+      const count = nameBuf.readUInt16BE(2);
+      const storageOffset = nameBuf.readUInt16BE(4);
+
+      const decodeRecord = (platformID, strBuf) => {
+        if (platformID === 3 || platformID === 0) {
+          // UTF-16BE
+          const swapped = Buffer.alloc(strBuf.length);
+          for (let j = 0; j + 1 < strBuf.length; j += 2) {
+            swapped[j] = strBuf[j + 1];
+            swapped[j + 1] = strBuf[j];
+          }
+          return swapped.toString('utf16le').replace(/\0/g, '').trim();
+        }
+        return strBuf.toString('latin1').replace(/\0/g, '').trim();
+      };
+
+      let family = '';
+      let style = '';
+      let fullName = '';
+      for (let i = 0; i < count; i++) {
+        const recOff = 6 + i * 12;
+        if (recOff + 12 > nameBuf.length) break;
+        const platformID = nameBuf.readUInt16BE(recOff);
+        const nameID = nameBuf.readUInt16BE(recOff + 6);
+        const len = nameBuf.readUInt16BE(recOff + 8);
+        const strOff = storageOffset + nameBuf.readUInt16BE(recOff + 10);
+        if (strOff + len > nameBuf.length || len <= 0) continue;
+        if (nameID !== 1 && nameID !== 2 && nameID !== 4) continue;
+        const val = decodeRecord(platformID, nameBuf.subarray(strOff, strOff + len));
+        if (!val) continue;
+        if (nameID === 1 && (!family || platformID === 3)) family = val;
+        if (nameID === 2 && (!style || platformID === 3)) style = val;
+        if (nameID === 4 && (!fullName || platformID === 3)) fullName = val;
+      }
+      if (!family && !fullName) return null;
+      return {
+        family: family || fullName,
+        style: style || 'Regular',
+        fullName: fullName || (style && style !== 'Regular' ? `${family} ${style}` : family),
+      };
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+
+const allowedFontFilesSet = new Set();
+
+function scanInstalledSystemFonts() {
+  allowedFontFilesSet.clear();
+  const dirs = getAllowedFontDirectories();
+  const results = [];
+  const seenKeys = new Set();
+
+  const walk = (dir, depth) => {
+    if (depth > 3) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      const fullPath = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        walk(fullPath, depth + 1);
+      } else if (ent.isFile()) {
+        const lower = ent.name.toLowerCase();
+        if (!lower.endsWith('.ttf') && !lower.endsWith('.otf')) continue;
+        const parsed = parseTrueTypeNameTable(fullPath);
+        const baseName = ent.name.replace(/\.(ttf|otf)$/i, '').replace(/[_-]+/g, ' ');
+        const family = parsed?.family || baseName;
+        const style = parsed?.style || 'Regular';
+        const fullName = parsed?.fullName || family;
+        const dedupKey = `${fullName.toLowerCase()}`;
+        if (seenKeys.has(dedupKey)) continue;
+        seenKeys.add(dedupKey);
+        const resolved = path.resolve(fullPath);
+        allowedFontFilesSet.add(resolved);
+        results.push({
+          id: `sys-${results.length}-${family.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+          family,
+          fullName,
+          style,
+          source: 'desktop',
+          filePath: resolved,
+        });
+      }
+    }
+  };
+
+  for (const d of dirs) {
+    walk(d, 0);
+  }
+  results.sort((a, b) => a.fullName.localeCompare(b.fullName));
+  return results;
+}
+
+ipcMain.handle('rjsp:list-system-fonts', async () => {
+  return scanInstalledSystemFonts();
+});
+
+ipcMain.handle('rjsp:read-system-font', async (_e, filePath) => {
+  if (typeof filePath !== 'string' || !filePath) return null;
+  const resolved = path.resolve(filePath);
+  if (!allowedFontFilesSet.has(resolved)) {
+    // Re-scan once if cache empty
+    if (allowedFontFilesSet.size === 0) scanInstalledSystemFonts();
+    if (!allowedFontFilesSet.has(resolved)) return null;
+  }
+  try {
+    return await fs.promises.readFile(resolved);
+  } catch {
+    return null;
+  }
+});

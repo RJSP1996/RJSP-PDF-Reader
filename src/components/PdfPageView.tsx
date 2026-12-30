@@ -6,11 +6,13 @@ import type {
   PageFilterMode,
   PdfAnnotation,
   PdfFormField,
+  PdfPageLink,
   PdfPoint,
   PdfRect,
 } from '../types/pdf';
 import { clampNormCoord, computeBoundingRect, mergeLineRects } from '../engine/pdfUtils';
 import { resizeAnnotation, translateAnnotation } from '../engine/annotationHistory';
+import { extractPageLinks } from '../engine/pdfDocumentService';
 
 interface PdfPageViewProps {
   proxy: PDFDocumentProxy;
@@ -25,6 +27,12 @@ interface PdfPageViewProps {
   annotationColor: string;
   annotationOpacity: number;
   annotationStroke: number;
+  annotationFontFamily?: string;
+  annotationFontSize?: number;
+  annotationFontBold?: boolean;
+  annotationFontItalic?: boolean;
+  annotationTextAlign?: 'left' | 'center' | 'right';
+  annotationBgColor?: string;
   annotations: PdfAnnotation[];
   formFields: PdfFormField[];
   formValues: Record<string, string | boolean>;
@@ -37,6 +45,7 @@ interface PdfPageViewProps {
   onUpdateAnnotation: (id: string, patch: Partial<PdfAnnotation>, recordHistory?: boolean) => void;
   onDeleteAnnotation: (id: string) => void;
   onChangeFormValue: (fieldName: string, value: string | boolean) => void;
+  onNavigatePage?: (pageNumber: number) => void;
 }
 
 export const PdfPageView: React.FC<PdfPageViewProps> = ({
@@ -52,6 +61,12 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
   annotationColor,
   annotationOpacity,
   annotationStroke,
+  annotationFontFamily = 'Helvetica',
+  annotationFontSize = 12,
+  annotationFontBold = false,
+  annotationFontItalic = false,
+  annotationTextAlign = 'left',
+  annotationBgColor = '',
   annotations,
   formFields,
   formValues,
@@ -64,11 +79,13 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
   onUpdateAnnotation,
   onDeleteAnnotation,
   onChangeFormValue,
+  onNavigatePage,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textLayerRef = useRef<HTMLDivElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
   const [renderedKey, setRenderedKey] = useState<string>('');
+  const [pageLinks, setPageLinks] = useState<PdfPageLink[]>([]);
   const [draftAnn, setDraftAnn] = useState<PdfAnnotation | null>(null);
   const [openNoteId, setOpenNoteId] = useState<string | null>(null);
   const [previewAnn, setPreviewAnn] = useState<PdfAnnotation | null>(null);
@@ -94,6 +111,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
       if (textLayerRef.current) {
         textLayerRef.current.innerHTML = '';
       }
+      setPageLinks([]);
       setRenderedKey('');
       return;
     }
@@ -164,7 +182,9 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
           }
         }
 
+        const extractedLinks = await extractPageLinks(proxy, pageNumber, rotation);
         if (!cancelled) {
+          setPageLinks(extractedLinks);
           setRenderedKey(`${pageNumber}-${zoom.toFixed(3)}-${rotation}`);
         }
       } catch {
@@ -202,7 +222,8 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
     activeTool !== 'select' &&
     activeTool !== 'hand' &&
     activeTool !== 'signature' &&
-    activeTool !== 'stamp';
+    activeTool !== 'stamp' &&
+    activeTool !== 'image';
 
   const commitSnappedTextSelection = () => {
     const sel = window.getSelection();
@@ -322,6 +343,12 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
         color: annotationColor,
         opacity: annotationOpacity,
         strokeWidth: annotationStroke,
+        fontFamily: annotationFontFamily,
+        fontSize: activeTool === 'text' ? annotationFontSize : undefined,
+        fontBold: activeTool === 'text' ? annotationFontBold : undefined,
+        fontItalic: activeTool === 'text' ? annotationFontItalic : undefined,
+        textAlign: activeTool === 'text' ? annotationTextAlign : undefined,
+        backgroundColor: activeTool === 'text' && annotationBgColor ? annotationBgColor : undefined,
         x: pt.x,
         y: pt.y,
         width: activeTool === 'text' ? 0.28 : 0.035,
@@ -793,6 +820,52 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
             </div>
           ))}
 
+        {/* Clickable PDF Hyperlinks Layer */}
+        {pageLinks.length > 0 && activeTool === 'select' && (
+          <div className="pointer-events-none absolute inset-0 z-11" data-testid="pdf-links-layer">
+            {pageLinks.map((lnk) => {
+              const linkStyle: React.CSSProperties = {
+                left: `${lnk.rect.x * 100}%`,
+                top: `${lnk.rect.y * 100}%`,
+                width: `${lnk.rect.width * 100}%`,
+                height: `${lnk.rect.height * 100}%`,
+              };
+              if (lnk.url) {
+                return (
+                  <a
+                    key={lnk.id}
+                    href={lnk.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title={`Open external link: ${lnk.url}`}
+                    aria-label={`External link: ${lnk.url}`}
+                    onClick={(e) => e.stopPropagation()}
+                    style={linkStyle}
+                    className="pointer-events-auto absolute rounded-[2px] border-b border-sky-500/40 transition-colors hover:bg-sky-500/15 hover:ring-1 hover:ring-sky-500/50"
+                  />
+                );
+              }
+              if (lnk.destPage) {
+                return (
+                  <button
+                    key={lnk.id}
+                    type="button"
+                    title={`Jump to Page ${lnk.destPage}`}
+                    aria-label={`Jump to Page ${lnk.destPage}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onNavigatePage?.(lnk.destPage!);
+                    }}
+                    style={linkStyle}
+                    className="pointer-events-auto absolute rounded-[2px] border-b border-[var(--accent-color)]/45 transition-colors hover:bg-[var(--accent-color)]/15 hover:ring-1 hover:ring-[var(--accent-color)]/50 cursor-pointer"
+                  />
+                );
+              }
+              return null;
+            })}
+          </div>
+        )}
+
         {/* Interactive AcroForm Fields Layer */}
         {formFields.length > 0 && !isDrawingTool && activeTool !== 'hand' && (
           <div className="pointer-events-none absolute inset-0 z-12" data-testid="pdf-form-layer">
@@ -926,14 +999,20 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
             >
               <span
                 className="w-full truncate font-display text-xs font-extrabold tracking-widest uppercase sm:text-sm"
-                style={{ color: ann.color }}
+                style={{
+                  color: ann.color,
+                  fontFamily: ann.fontFamily ? `"${ann.fontFamily}", sans-serif` : undefined,
+                }}
               >
                 {ann.stampLabel || ann.text || 'APPROVED'}
               </span>
               {ann.stampSubtext && (
                 <span
                   className="w-full truncate font-mono-tabular text-[9px] font-medium opacity-85"
-                  style={{ color: ann.color }}
+                  style={{
+                    color: ann.color,
+                    fontFamily: ann.fontFamily ? `"${ann.fontFamily}", sans-serif` : undefined,
+                  }}
                 >
                   {ann.stampSubtext}
                 </span>
@@ -941,9 +1020,9 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
             </div>
           ))}
 
-        {/* Signature Image Stamps */}
+        {/* Signature & Placed Image Stamps */}
         {allAnnotations
-          .filter((a) => a.type === 'signature' && a.imageDataUrl)
+          .filter((a) => (a.type === 'signature' || a.type === 'image') && a.imageDataUrl)
           .map((ann) => (
             <div
               key={ann.id}
@@ -959,11 +1038,12 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
                 e.stopPropagation();
                 onSelectAnnotation(ann.id);
               }}
+              data-testid={ann.type === 'image' ? `placed-image-${ann.id}` : undefined}
               className="pointer-events-auto absolute z-15 cursor-move"
             >
               <img
                 src={ann.imageDataUrl}
-                alt="Signature"
+                alt={ann.type === 'image' ? ann.text || 'Placed image' : 'Signature'}
                 draggable={false}
                 className="h-full w-full object-contain select-none"
               />
@@ -976,9 +1056,14 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
           .map((ann) => {
             const isSelected = ann.id === selectedAnnotationId;
             if (ann.type === 'text') {
+              const effSize = Math.min(48, Math.max(8, Number(ann.fontSize) || 11));
+              const scaledPx = Math.max(9, Math.round(effSize * zoom));
+              const hasFill =
+                Boolean(ann.backgroundColor) && ann.backgroundColor !== 'transparent';
               return (
                 <div
                   key={ann.id}
+                  data-testid={`text-annotation-${ann.id}`}
                   style={{
                     left: `${ann.x * 100}%`,
                     top: `${ann.y * 100}%`,
@@ -986,13 +1071,18 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
                     height: `${Math.max(4, ann.height * 100)}%`,
                     color: ann.color,
                     opacity: ann.opacity,
+                    backgroundColor: hasFill ? ann.backgroundColor : undefined,
                   }}
                   onClick={(e) => {
                     e.stopPropagation();
                     onSelectAnnotation(ann.id);
                   }}
-                  className={`pointer-events-auto absolute z-25 rounded px-1.5 py-1 text-xs font-medium cursor-text ${
-                    isSelected ? 'bg-white/75 ring-1 ring-[var(--accent-color)]' : 'hover:bg-white/40'
+                  className={`pointer-events-auto absolute z-25 rounded px-1.5 py-1 cursor-text ${
+                    isSelected
+                      ? 'ring-1 ring-[var(--accent-color)]' + (!hasFill ? ' bg-white/75' : '')
+                      : !hasFill
+                      ? 'hover:bg-white/40'
+                      : ''
                   }`}
                 >
                   <textarea
@@ -1000,8 +1090,15 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
                     onChange={(e) => onUpdateAnnotation(ann.id, { text: e.target.value })}
                     onPointerDown={(e) => e.stopPropagation()}
                     aria-label="Edit multi-line text comment"
-                    className="h-full w-full resize-none bg-transparent text-xs leading-snug font-semibold focus:outline-none"
-                    style={{ color: ann.color }}
+                    className="h-full w-full resize-none bg-transparent leading-snug focus:outline-none"
+                    style={{
+                      color: ann.color,
+                      fontFamily: ann.fontFamily ? `"${ann.fontFamily}", sans-serif` : undefined,
+                      fontSize: `${scaledPx}px`,
+                      fontWeight: ann.fontBold ? 700 : 400,
+                      fontStyle: ann.fontItalic ? 'italic' : 'normal',
+                      textAlign: ann.textAlign || 'left',
+                    }}
                   />
                 </div>
               );

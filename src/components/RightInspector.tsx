@@ -1,28 +1,59 @@
-import React, { useMemo, useState } from 'react';
-import { Download, FileImage, Info, MessageSquare, Search, Trash2, Wrench } from 'lucide-react';
-import type { OpenDocumentTab, PdfAnnotation } from '../types/pdf';
-import { exportAnnotationsToMarkdown, formatFileSize } from '../engine/pdfUtils';
-import { triggerBrowserDownload } from '../services/desktopBridge';
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
+  Bold,
+  Download,
+  FileImage,
+  FileJson,
+  FileText,
+  Info,
+  Italic,
+  MessageSquare,
+  RefreshCw,
+  Search,
+  Trash2,
+  Upload,
+  Wrench,
+} from 'lucide-react';
+import type { OpenDocumentTab, PdfAnnotation, SystemFontOption } from '../types/pdf';
+import {
+  exportAnnotationsToMarkdown,
+  formatFileSize,
+  parseImportedAnnotationsJson,
+} from '../engine/pdfUtils';
+import { desktopBridge, triggerBrowserDownload } from '../services/desktopBridge';
 
 interface RightInspectorProps {
   doc: OpenDocumentTab;
   selectedAnnotationId: string | null;
+  systemFonts?: SystemFontOption[];
+  onDetectSystemFonts?: () => void;
   onSelectAnnotation: (ann: PdfAnnotation) => void;
   onUpdateAnnotation: (id: string, patch: Partial<PdfAnnotation>) => void;
   onDeleteAnnotation: (id: string) => void;
+  onImportAnnotations?: (imported: PdfAnnotation[]) => void;
   onExportPageImage: (format: 'png' | 'jpeg') => void;
+  onExportDocumentText?: (format: 'txt' | 'md') => void;
   onOpenPageTools: () => void;
 }
 
 export const RightInspector: React.FC<RightInspectorProps> = ({
   doc,
   selectedAnnotationId,
+  systemFonts = [],
+  onDetectSystemFonts,
   onSelectAnnotation,
   onUpdateAnnotation,
   onDeleteAnnotation,
+  onImportAnnotations,
   onExportPageImage,
+  onExportDocumentText,
   onOpenPageTools,
 }) => {
+  const jsonInputRef = useRef<HTMLInputElement>(null);
+  const [importError, setImportError] = useState<string | null>(null);
   const [annQuery, setAnnQuery] = useState('');
   const [annTypeFilter, setAnnTypeFilter] = useState<
     'all' | 'markup' | 'notes' | 'stamps' | 'shapes' | 'redact'
@@ -39,7 +70,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
       } else if (annTypeFilter === 'notes') {
         if (!['note', 'text'].includes(ann.type)) return false;
       } else if (annTypeFilter === 'stamps') {
-        if (!['stamp', 'signature'].includes(ann.type)) return false;
+        if (!['stamp', 'signature', 'image'].includes(ann.type)) return false;
       } else if (annTypeFilter === 'shapes') {
         if (!['freehand', 'rectangle', 'circle', 'arrow', 'line'].includes(ann.type)) return false;
       } else if (annTypeFilter === 'redact') {
@@ -56,6 +87,41 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
     const md = exportAnnotationsToMarkdown(doc.fileName, doc.pageCount, list);
     const base = doc.fileName.replace(/\.pdf$/i, '');
     triggerBrowserDownload(new Blob([md], { type: 'text/markdown;charset=utf-8' }), `${base}_annotations.md`);
+  };
+
+  const handleExportJson = () => {
+    const list = filteredAnnotations.length > 0 ? filteredAnnotations : doc.annotations;
+    const payload = {
+      app: 'RJSP PDF Reader',
+      version: desktopBridge.appVersion,
+      fileName: doc.fileName,
+      pageCount: doc.pageCount,
+      exportedAt: new Date().toISOString(),
+      annotations: list,
+    };
+    const base = doc.fileName.replace(/\.pdf$/i, '');
+    triggerBrowserDownload(
+      new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' }),
+      `${base}_annotations.json`
+    );
+  };
+
+  const handleImportJsonFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    setImportError(null);
+    if (!file || !onImportAnnotations) return;
+    try {
+      const text = await file.text();
+      const imported = parseImportedAnnotationsJson(text, doc.pageCount);
+      if (imported.length === 0) {
+        setImportError('No valid annotations found in JSON file.');
+        return;
+      }
+      onImportAnnotations(imported);
+    } catch (err: any) {
+      setImportError(err?.message || 'Failed to parse JSON annotations.');
+    }
   };
 
   return (
@@ -146,13 +212,35 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             >
               Export Page JPEG
             </button>
+            {onExportDocumentText && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onExportDocumentText('txt')}
+                  data-testid="export-doc-txt"
+                  className="inline-flex items-center justify-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-[#343a47] dark:bg-[#242831] dark:text-[#d5d9e0] dark:hover:bg-[#2d323e] cursor-pointer"
+                >
+                  <FileText className="h-3 w-3 text-[var(--accent-color)]" />
+                  Text (.txt)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onExportDocumentText('md')}
+                  data-testid="export-doc-md"
+                  className="inline-flex items-center justify-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-[#343a47] dark:bg-[#242831] dark:text-[#d5d9e0] dark:hover:bg-[#2d323e] cursor-pointer"
+                >
+                  <FileText className="h-3 w-3 text-[var(--accent-color)]" />
+                  Markdown (.md)
+                </button>
+              </>
+            )}
             <button
               type="button"
               onClick={onOpenPageTools}
               className="col-span-2 inline-flex items-center justify-center gap-1.5 rounded-md bg-[var(--accent-soft)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--accent-color)] transition-colors hover:brightness-110 cursor-pointer"
             >
               <Wrench className="h-3.5 w-3.5" />
-              Organize, Split, Merge & Compress
+              Organize, Crop, Split & Tools
             </button>
           </div>
         </section>
@@ -211,6 +299,178 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 />
               </div>
             )}
+            {(selectedAnn.type === 'text' || selectedAnn.type === 'stamp') && (
+              <div className="mb-2 space-y-2 text-[11px] text-slate-600 dark:text-[#9ca3af]">
+                <div className="flex items-center justify-between gap-2">
+                  <span>Font</span>
+                  <div className="flex items-center gap-1">
+                    <select
+                      value={selectedAnn.fontFamily || 'Helvetica'}
+                      onChange={(e) =>
+                        onUpdateAnnotation(selectedAnn.id, { fontFamily: e.target.value })
+                      }
+                      aria-label="Selected Annotation Font"
+                      className="h-6 max-w-[140px] rounded border border-slate-300 bg-slate-50 px-1.5 text-[11px] text-slate-900 dark:border-[#383e4c] dark:bg-[#181b20] dark:text-[#f1f3f6]"
+                    >
+                      {(systemFonts.length > 0
+                        ? systemFonts
+                        : [
+                            { family: 'Helvetica', source: 'standard' as const },
+                            { family: 'Times New Roman', source: 'standard' as const },
+                            { family: 'Courier New', source: 'standard' as const },
+                          ]
+                      ).map((f) => (
+                        <option key={f.family} value={f.family}>
+                          {f.family}
+                        </option>
+                      ))}
+                    </select>
+                    {onDetectSystemFonts && (
+                      <button
+                        type="button"
+                        onClick={onDetectSystemFonts}
+                        title="Detect computer fonts"
+                        className="rounded border border-slate-300 p-1 text-slate-600 hover:bg-slate-100 dark:border-[#383e4c] dark:text-[#9ca3af] cursor-pointer"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {selectedAnn.type === 'text' && (
+                  <>
+                    <div className="flex items-center justify-between gap-2">
+                      <span>Size &amp; Style</span>
+                      <div className="flex items-center gap-1">
+                        <input
+                          type="number"
+                          min={8}
+                          max={48}
+                          aria-label="Text box font size"
+                          data-testid="inspector-text-font-size"
+                          value={selectedAnn.fontSize ?? 12}
+                          onChange={(e) =>
+                            onUpdateAnnotation(selectedAnn.id, {
+                              fontSize: Math.min(48, Math.max(8, Number(e.target.value) || 12)),
+                            })
+                          }
+                          className="h-6 w-12 rounded border border-slate-300 bg-slate-50 px-1.5 text-center font-mono-tabular text-[11px] text-slate-900 dark:border-[#383e4c] dark:bg-[#181b20] dark:text-[#f1f3f6]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateAnnotation(selectedAnn.id, {
+                              fontBold: !selectedAnn.fontBold,
+                            })
+                          }
+                          aria-label="Toggle bold text"
+                          aria-pressed={Boolean(selectedAnn.fontBold)}
+                          data-testid="inspector-text-bold"
+                          className={`inline-flex h-6 w-6 items-center justify-center rounded border cursor-pointer ${
+                            selectedAnn.fontBold
+                              ? 'border-[var(--accent-color)] bg-[var(--accent-soft)] text-[var(--accent-color)]'
+                              : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-[#383e4c] dark:bg-[#181b20] dark:text-[#d1d5db]'
+                          }`}
+                        >
+                          <Bold className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateAnnotation(selectedAnn.id, {
+                              fontItalic: !selectedAnn.fontItalic,
+                            })
+                          }
+                          aria-label="Toggle italic text"
+                          aria-pressed={Boolean(selectedAnn.fontItalic)}
+                          data-testid="inspector-text-italic"
+                          className={`inline-flex h-6 w-6 items-center justify-center rounded border cursor-pointer ${
+                            selectedAnn.fontItalic
+                              ? 'border-[var(--accent-color)] bg-[var(--accent-soft)] text-[var(--accent-color)]'
+                              : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-[#383e4c] dark:bg-[#181b20] dark:text-[#d1d5db]'
+                          }`}
+                        >
+                          <Italic className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2">
+                      <span>Align</span>
+                      <div className="flex items-center gap-0.5 rounded border border-slate-300 bg-slate-50 p-0.5 dark:border-[#383e4c] dark:bg-[#181b20]">
+                        {(
+                          [
+                            { id: 'left', label: 'Align left', icon: AlignLeft },
+                            { id: 'center', label: 'Align center', icon: AlignCenter },
+                            { id: 'right', label: 'Align right', icon: AlignRight },
+                          ] as const
+                        ).map((al) => {
+                          const Icon = al.icon;
+                          const active = (selectedAnn.textAlign || 'left') === al.id;
+                          return (
+                            <button
+                              key={al.id}
+                              type="button"
+                              aria-label={al.label}
+                              aria-pressed={active}
+                              data-testid={`inspector-text-align-${al.id}`}
+                              onClick={() =>
+                                onUpdateAnnotation(selectedAnn.id, { textAlign: al.id })
+                              }
+                              className={`inline-flex h-5 w-6 items-center justify-center rounded cursor-pointer ${
+                                active
+                                  ? 'bg-[var(--accent-color)] text-white'
+                                  : 'text-slate-600 hover:bg-slate-200 dark:text-[#9ca3af] dark:hover:bg-[#2a2f3a]'
+                              }`}
+                            >
+                              <Icon className="h-3 w-3" />
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2">
+                      <span>Box Fill</span>
+                      <div className="flex items-center gap-1">
+                        {['#fef08a', '#ffffff', '#e0f2fe', '#fce7f3', '#1e293b'].map((hex) => (
+                          <button
+                            key={hex}
+                            type="button"
+                            onClick={() =>
+                              onUpdateAnnotation(selectedAnn.id, { backgroundColor: hex })
+                            }
+                            aria-label={`Set text box fill ${hex}`}
+                            style={{ backgroundColor: hex }}
+                            className={`h-3.5 w-3.5 rounded border border-slate-400/60 cursor-pointer ${
+                              selectedAnn.backgroundColor?.toLowerCase() === hex
+                                ? 'ring-1 ring-[var(--accent-color)] scale-110'
+                                : ''
+                            }`}
+                          />
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateAnnotation(selectedAnn.id, { backgroundColor: '' })
+                          }
+                          title="Transparent background"
+                          data-testid="inspector-text-fill-clear"
+                          className={`rounded border px-1.5 py-0.5 text-[10px] cursor-pointer ${
+                            !selectedAnn.backgroundColor
+                              ? 'border-[var(--accent-color)] bg-[var(--accent-soft)] text-[var(--accent-color)]'
+                              : 'border-slate-300 text-slate-600 hover:bg-slate-100 dark:border-[#383e4c] dark:text-[#9ca3af]'
+                          }`}
+                        >
+                          None
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
             {selectedAnn.type !== 'signature' && (
               <div className="mb-2 flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-[#9ca3af]">
                 <span>Color</span>
@@ -249,9 +509,9 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           </section>
         )}
 
-        {/* Filterable Annotations List & Markdown Export */}
+        {/* Filterable Annotations List & JSON/Markdown Backup Export */}
         <section>
-          <div className="mb-2 flex items-center justify-between font-semibold text-slate-700 dark:text-[#c7ccd4]">
+          <div className="mb-2 flex items-center justify-between gap-1 font-semibold text-slate-700 dark:text-[#c7ccd4]">
             <div className="flex items-center gap-1.5">
               <MessageSquare className="h-3.5 w-3.5 text-[var(--accent-color)]" />
               <span>Annotations</span>
@@ -261,19 +521,60 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   : `${filteredAnnotations.length}/${doc.annotations.length}`}
               </span>
             </div>
-            {doc.annotations.length > 0 && (
-              <button
-                type="button"
-                onClick={handleExportMarkdown}
-                title="Export annotation summary as Markdown (.md)"
-                data-testid="export-annotations-md"
-                className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-50 dark:border-[#343a47] dark:bg-[#242831] dark:text-[#e6e8ec] dark:hover:bg-[#2d323e] cursor-pointer"
-              >
-                <Download className="h-3 w-3 text-[var(--accent-color)]" />
-                Export MD
-              </button>
-            )}
+            <div className="flex items-center gap-1">
+              {onImportAnnotations && (
+                <>
+                  <input
+                    ref={jsonInputRef}
+                    type="file"
+                    accept=".json,application/json"
+                    onChange={handleImportJsonFile}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => jsonInputRef.current?.click()}
+                    title="Import annotations from JSON backup"
+                    data-testid="import-annotations-json"
+                    className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-50 dark:border-[#343a47] dark:bg-[#242831] dark:text-[#e6e8ec] dark:hover:bg-[#2d323e] cursor-pointer"
+                  >
+                    <Upload className="h-3 w-3 text-[var(--accent-color)]" />
+                    Import
+                  </button>
+                </>
+              )}
+              {doc.annotations.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleExportJson}
+                    title="Export annotation backup as JSON"
+                    data-testid="export-annotations-json"
+                    className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-50 dark:border-[#343a47] dark:bg-[#242831] dark:text-[#e6e8ec] dark:hover:bg-[#2d323e] cursor-pointer"
+                  >
+                    <FileJson className="h-3 w-3 text-[var(--accent-color)]" />
+                    JSON
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportMarkdown}
+                    title="Export annotation summary as Markdown (.md)"
+                    data-testid="export-annotations-md"
+                    className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-50 dark:border-[#343a47] dark:bg-[#242831] dark:text-[#e6e8ec] dark:hover:bg-[#2d323e] cursor-pointer"
+                  >
+                    <Download className="h-3 w-3 text-[var(--accent-color)]" />
+                    MD
+                  </button>
+                </>
+              )}
+            </div>
           </div>
+
+          {importError && (
+            <div className="mb-2 rounded border border-red-500/40 bg-red-500/10 px-2 py-1 text-[11px] text-red-500">
+              {importError}
+            </div>
+          )}
 
           {doc.annotations.length > 0 && (
             <div className="mb-2 flex gap-1.5">

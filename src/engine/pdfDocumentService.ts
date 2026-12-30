@@ -12,7 +12,9 @@ import type {
   PdfDocumentMetadata,
   PdfFormField,
   PdfOutlineNode,
+  PdfPageLink,
 } from '../types/pdf';
+import { sanitizeSafeExternalUrl } from './pdfUtils';
 
 GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -338,6 +340,77 @@ export async function extractRemainingSearchText(
     }
   }
   return result;
+}
+
+export async function extractPageLinks(
+  proxy: PDFDocumentProxy,
+  pageNumber: number,
+  extraRotation = 0
+): Promise<PdfPageLink[]> {
+  try {
+    const page = await proxy.getPage(pageNumber);
+    const effectiveRotation = (page.rotate + extraRotation) % 360;
+    const vp = page.getViewport({ scale: 1, rotation: effectiveRotation });
+    const annots = await page.getAnnotations({ intent: 'display' });
+    const links: PdfPageLink[] = [];
+    const w = Math.max(1, vp.width);
+    const h = Math.max(1, vp.height);
+
+    for (let i = 0; i < annots.length; i++) {
+      const a: any = annots[i];
+      if (a?.subtype !== 'Link' || !Array.isArray(a.rect) || a.rect.length < 4) continue;
+
+      const [vx1, vy1] = vp.convertToViewportPoint(a.rect[0], a.rect[1]);
+      const [vx2, vy2] = vp.convertToViewportPoint(a.rect[2], a.rect[3]);
+      const minX = Math.min(vx1, vx2);
+      const minY = Math.min(vy1, vy2);
+      const maxX = Math.max(vx1, vx2);
+      const maxY = Math.max(vy1, vy2);
+
+      const rect = {
+        x: Math.max(0, Math.min(1, minX / w)),
+        y: Math.max(0, Math.min(1, minY / h)),
+        width: Math.max(0.01, Math.min(1, (maxX - minX) / w)),
+        height: Math.max(0.01, Math.min(1, (maxY - minY) / h)),
+      };
+
+      const safeUrl = sanitizeSafeExternalUrl(a.url || a.unsafeUrl);
+      if (safeUrl) {
+        links.push({
+          id: `lnk-${pageNumber}-${i}`,
+          rect,
+          url: safeUrl,
+          title: safeUrl,
+        });
+        continue;
+      }
+
+      if (a.dest) {
+        let destPage: number | undefined;
+        try {
+          const resolved =
+            typeof a.dest === 'string' ? await proxy.getDestination(a.dest) : a.dest;
+          if (Array.isArray(resolved) && resolved[0]) {
+            destPage = (await proxy.getPageIndex(resolved[0])) + 1;
+          }
+        } catch {
+          destPage = undefined;
+        }
+        if (destPage && destPage >= 1 && destPage <= proxy.numPages) {
+          links.push({
+            id: `lnk-${pageNumber}-${i}`,
+            rect,
+            destPage,
+            title: `Jump to page ${destPage}`,
+          });
+        }
+      }
+    }
+
+    return links;
+  } catch {
+    return [];
+  }
 }
 
 export async function exportPageAsImage(

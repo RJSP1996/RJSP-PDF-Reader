@@ -1,7 +1,8 @@
-# RJSP PDF Reader — Keyboard Shortcuts (v1.3.0)
+# RJSP PDF Reader — Keyboard Shortcuts (v1.6.0)
 
 | Shortcut | Action |
 | --- | --- |
+| `Ctrl + K` | Open Command Palette & Quick Page Jump |
 | `Ctrl + O` | Open PDF document |
 | `Ctrl + S` | Save PDF with annotations & signatures |
 | `Ctrl + Shift + S` | Save PDF As |

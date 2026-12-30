@@ -6,9 +6,92 @@ import {
   StandardFonts,
   degrees,
   rgb,
+  type PDFFont,
 } from 'pdf-lib';
+import fontkit from '@pdf-lib/fontkit';
 import type { PdfAnnotation, UserBookmark } from '../types/pdf';
 import { hexToRgbNorm } from './pdfUtils';
+
+const fontkitRegisteredDocs = new WeakSet<PDFDocument>();
+
+function pickStandardFallback(
+  fontFamily: string | undefined,
+  bold = false,
+  italic = false
+): StandardFonts {
+  const lower = (fontFamily || '').toLowerCase();
+  if (
+    lower.includes('times') ||
+    lower.includes('georgia') ||
+    lower.includes('serif') ||
+    lower.includes('garamond') ||
+    lower.includes('cambria')
+  ) {
+    if (bold && italic) return StandardFonts.TimesRomanBoldItalic;
+    if (bold) return StandardFonts.TimesRomanBold;
+    if (italic) return StandardFonts.TimesRomanItalic;
+    return StandardFonts.TimesRoman;
+  }
+  if (
+    lower.includes('courier') ||
+    lower.includes('consolas') ||
+    lower.includes('mono') ||
+    lower.includes('code')
+  ) {
+    if (bold && italic) return StandardFonts.CourierBoldOblique;
+    if (bold) return StandardFonts.CourierBold;
+    if (italic) return StandardFonts.CourierOblique;
+    return StandardFonts.Courier;
+  }
+  if (bold && italic) return StandardFonts.HelveticaBoldOblique;
+  if (bold) return StandardFonts.HelveticaBold;
+  if (italic) return StandardFonts.HelveticaOblique;
+  return StandardFonts.Helvetica;
+}
+
+async function resolveCustomOrStandardFont(
+  pdfDoc: PDFDocument,
+  fontFamily: string | undefined,
+  fontBytesMap: Record<string, Uint8Array> | undefined,
+  cache: Map<string, PDFFont>,
+  bold = false,
+  italic = false
+): Promise<PDFFont> {
+  const key = `${fontFamily || 'Helvetica'}::${bold ? 'b' : 'r'}${italic ? 'i' : ''}`;
+  const cached = cache.get(key);
+  if (cached) return cached;
+
+  const customBytes = fontFamily && fontBytesMap ? fontBytesMap[fontFamily] : undefined;
+  if (customBytes && customBytes.byteLength > 0 && !bold && !italic) {
+    if (!fontkitRegisteredDocs.has(pdfDoc)) {
+      pdfDoc.registerFontkit(fontkit);
+      fontkitRegisteredDocs.add(pdfDoc);
+    }
+    try {
+      const embedded = await pdfDoc.embedFont(customBytes, { subset: true });
+      cache.set(key, embedded);
+      return embedded;
+    } catch {
+      try {
+        const embedded = await pdfDoc.embedFont(customBytes, { subset: false });
+        cache.set(key, embedded);
+        return embedded;
+      } catch {
+        // Fallback to nearest StandardFont if system font table cannot be embedded
+      }
+    }
+  }
+
+  const stdEnum = pickStandardFallback(fontFamily, bold, italic);
+  const stdKey = `__std__${stdEnum}`;
+  let stdFont = cache.get(stdKey);
+  if (!stdFont) {
+    stdFont = await pdfDoc.embedFont(stdEnum);
+    cache.set(stdKey, stdFont);
+  }
+  cache.set(key, stdFont);
+  return stdFont;
+}
 
 const RJSP_MARKER_SUBJECT_PREFIX = 'RJSP_STATE_V1:';
 const RJSP_ANNOT_PREFIX = 'rjsp-ann-';
@@ -132,16 +215,19 @@ function attachNativeAnnot(
         Open: false,
       };
       break;
-    case 'text':
+    case 'text': {
+      const daSize = Math.min(48, Math.max(8, Math.round(ann.fontSize ?? 11)));
       annotDict = {
         ...base,
         Subtype: PDFName.of('FreeText'),
         DA: PDFString.of(
-          `/Helv 11 Tf ${color.r.toFixed(2)} ${color.g.toFixed(2)} ${color.b.toFixed(2)} rg`
+          `/Helv ${daSize} Tf ${color.r.toFixed(2)} ${color.g.toFixed(2)} ${color.b.toFixed(2)} rg`
         ),
+        Q: ann.textAlign === 'center' ? 1 : ann.textAlign === 'right' ? 2 : 0,
         BS: pdfDoc.context.obj({ W: 0 }),
       };
       break;
+    }
     case 'rectangle':
       annotDict = {
         ...base,
@@ -187,11 +273,12 @@ function attachNativeAnnot(
       break;
     }
     case 'stamp':
+    case 'image':
     case 'signature':
       annotDict = {
         ...base,
         Subtype: PDFName.of('Stamp'),
-        Name: PDFName.of(ann.stampLabel || 'Draft'),
+        Name: PDFName.of(ann.stampLabel || (ann.type === 'image' ? 'Image' : 'Draft')),
       };
       break;
     case 'redact':
@@ -224,11 +311,13 @@ export async function savePdfWithEdits(
     pageRotations: Record<number, number>;
     formValues?: Record<string, string | boolean>;
     compress?: boolean;
+    fontBytesMap?: Record<string, Uint8Array>;
   }
 ): Promise<Uint8Array> {
   const pdfDoc = await PDFDocument.load(originalBytes, { ignoreEncryption: true });
-  const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
-  const boldFont = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  const fontCache = new Map<string, PDFFont>();
+  const font = await resolveCustomOrStandardFont(pdfDoc, 'Helvetica', undefined, fontCache, false);
+  const boldFont = await resolveCustomOrStandardFont(pdfDoc, 'Helvetica', undefined, fontCache, true);
   const pages = pdfDoc.getPages();
 
   // Persist interactive AcroForm field values if present
@@ -421,17 +510,75 @@ export async function savePdfWithEdits(
         break;
       }
       case 'text': {
-        if (ann.text) {
-          page.drawText(ann.text, {
+        const fontSize = Math.min(48, Math.max(8, Number(ann.fontSize) || 11));
+        const lineHeight = Math.round(fontSize * 1.28);
+        const padX = 4;
+        const padY = 4;
+        const boxW = Math.max(80, w);
+        const bgRaw = (ann.backgroundColor || '').trim();
+        if (bgRaw && bgRaw !== 'transparent' && /^#?[0-9a-fA-F]{6}$/.test(bgRaw)) {
+          const bgNorm = hexToRgbNorm(bgRaw);
+          page.drawRectangle({
             x,
-            y: yTop - 12,
-            size: 11,
-            lineHeight: 14,
-            font,
-            color: pdfColor,
+            y: yBottom,
+            width: boxW,
+            height: Math.max(fontSize + padY * 2, h),
+            color: rgb(bgNorm.r, bgNorm.g, bgNorm.b),
             opacity: ann.opacity,
-            maxWidth: Math.max(80, w),
           });
+        }
+        if (ann.text) {
+          const textFont = await resolveCustomOrStandardFont(
+            pdfDoc,
+            ann.fontFamily,
+            options.fontBytesMap,
+            fontCache,
+            Boolean(ann.fontBold),
+            Boolean(ann.fontItalic)
+          );
+          const maxLineWidth = Math.max(24, boxW - padX * 2);
+          const wrappedLines: string[] = [];
+          for (const rawLine of ann.text.split(/\r?\n/)) {
+            if (!rawLine) {
+              wrappedLines.push('');
+              continue;
+            }
+            const words = rawLine.split(/\s+/);
+            let current = '';
+            for (const word of words) {
+              const candidate = current ? `${current} ${word}` : word;
+              if (textFont.widthOfTextAtSize(candidate, fontSize) <= maxLineWidth || !current) {
+                current = candidate;
+              } else {
+                wrappedLines.push(current);
+                current = word;
+              }
+            }
+            if (current) wrappedLines.push(current);
+          }
+
+          let cursorY = yTop - padY - fontSize;
+          for (const line of wrappedLines) {
+            if (cursorY < 4) break;
+            if (line) {
+              const lineW = textFont.widthOfTextAtSize(line, fontSize);
+              let drawX = x + padX;
+              if (ann.textAlign === 'center') {
+                drawX = x + Math.max(padX, (boxW - lineW) / 2);
+              } else if (ann.textAlign === 'right') {
+                drawX = x + Math.max(padX, boxW - padX - lineW);
+              }
+              page.drawText(line, {
+                x: drawX,
+                y: cursorY,
+                size: fontSize,
+                font: textFont,
+                color: pdfColor,
+                opacity: ann.opacity,
+              });
+            }
+            cursorY -= lineHeight;
+          }
         }
         break;
       }
@@ -462,6 +609,20 @@ export async function savePdfWithEdits(
       case 'stamp': {
         const label = (ann.stampLabel || ann.text || 'APPROVED').toUpperCase();
         const subtext = ann.stampSubtext || '';
+        const stampFont = await resolveCustomOrStandardFont(
+          pdfDoc,
+          ann.fontFamily,
+          options.fontBytesMap,
+          fontCache,
+          true
+        );
+        const stampSubFont = await resolveCustomOrStandardFont(
+          pdfDoc,
+          ann.fontFamily,
+          options.fontBytesMap,
+          fontCache,
+          false
+        );
         page.drawRectangle({
           x,
           y: yBottom,
@@ -482,23 +643,23 @@ export async function savePdfWithEdits(
           opacity: ann.opacity,
         });
         const labelSize = Math.min(18, Math.max(9, h * (subtext ? 0.36 : 0.45)));
-        const labelWidth = boldFont.widthOfTextAtSize(label, labelSize);
+        const labelWidth = stampFont.widthOfTextAtSize(label, labelSize);
         page.drawText(label, {
           x: x + Math.max(6, (w - labelWidth) / 2),
           y: yBottom + (subtext ? h * 0.46 : (h - labelSize) / 2 + 2),
           size: labelSize,
-          font: boldFont,
+          font: stampFont,
           color: pdfColor,
           opacity: ann.opacity,
         });
         if (subtext) {
           const subSize = Math.min(9, Math.max(6.5, h * 0.18));
-          const subW = font.widthOfTextAtSize(subtext, subSize);
+          const subW = stampSubFont.widthOfTextAtSize(subtext, subSize);
           page.drawText(subtext, {
             x: x + Math.max(6, (w - subW) / 2),
             y: yBottom + h * 0.18,
             size: subSize,
-            font,
+            font: stampSubFont,
             color: pdfColor,
             opacity: ann.opacity * 0.9,
           });
@@ -521,6 +682,7 @@ export async function savePdfWithEdits(
           });
         }
         break;
+      case 'image':
       case 'signature': {
         if (ann.imageDataUrl) {
           const decoded = dataUrlToBytes(ann.imageDataUrl);
@@ -583,19 +745,36 @@ export async function mergePdfBuffers(buffers: Uint8Array[]): Promise<Uint8Array
 
 export async function rebuildPdfWithOrder(
   sourceBytes: Uint8Array,
-  pageOrder: Array<{ pageNumber: number; rotationDelta?: number }>
+  pageOrder: Array<{
+    pageNumber: number | 'blank';
+    rotationDelta?: number;
+    blankSize?: { width: number; height: number };
+  }>
 ): Promise<Uint8Array> {
   const src = await PDFDocument.load(sourceBytes, { ignoreEncryption: true });
   const out = await PDFDocument.create();
-  const indices = pageOrder.map((p) => p.pageNumber - 1);
-  const copied = await out.copyPages(src, indices);
-  copied.forEach((page, idx) => {
-    const delta = pageOrder[idx].rotationDelta ?? 0;
-    if (delta !== 0) {
-      page.setRotation(degrees((page.getRotation().angle + delta) % 360));
+  const defaultSize = src.getPageCount() > 0 ? src.getPage(0).getSize() : { width: 612, height: 792 };
+
+  for (const item of pageOrder) {
+    if (item.pageNumber === 'blank') {
+      const sz = item.blankSize ?? defaultSize;
+      const blank = out.addPage([sz.width, sz.height]);
+      const delta = item.rotationDelta ?? 0;
+      if (delta !== 0) {
+        blank.setRotation(degrees(delta % 360));
+      }
+      continue;
     }
-    out.addPage(page);
-  });
+
+    const idx = item.pageNumber - 1;
+    if (idx < 0 || idx >= src.getPageCount()) continue;
+    const [copied] = await out.copyPages(src, [idx]);
+    const delta = item.rotationDelta ?? 0;
+    if (delta !== 0) {
+      copied.setRotation(degrees((copied.getRotation().angle + delta) % 360));
+    }
+    out.addPage(copied);
+  }
   return out.save({ useObjectStreams: true });
 }
 
@@ -609,6 +788,67 @@ export async function extractPagesAsPdf(
   );
 }
 
+export async function cropPdfPages(
+  sourceBytes: Uint8Array,
+  options: {
+    cropRect: { x: number; y: number; width: number; height: number };
+    targetPages?: number[];
+  }
+): Promise<Uint8Array> {
+  const pdfDoc = await PDFDocument.load(sourceBytes, { ignoreEncryption: true });
+  const pages = pdfDoc.getPages();
+  const allowed =
+    options.targetPages && options.targetPages.length > 0
+      ? new Set(options.targetPages)
+      : null;
+
+  const nx = Math.min(0.9, Math.max(0, options.cropRect.x));
+  const ny = Math.min(0.9, Math.max(0, options.cropRect.y));
+  const nw = Math.min(1 - nx, Math.max(0.08, options.cropRect.width));
+  const nh = Math.min(1 - ny, Math.max(0.08, options.cropRect.height));
+
+  for (let i = 0; i < pages.length; i++) {
+    const pageNum = i + 1;
+    if (allowed && !allowed.has(pageNum)) continue;
+    const page = pages[i];
+    const box = page.getCropBox() || page.getMediaBox();
+    const bx = box.x;
+    const by = box.y;
+    const bw = box.width;
+    const bh = box.height;
+    const rot = ((page.getRotation().angle % 360) + 360) % 360;
+
+    let cropX = bx + nx * bw;
+    let cropY = by + (1 - ny - nh) * bh;
+    let cropW = nw * bw;
+    let cropH = nh * bh;
+
+    if (rot === 90) {
+      cropX = bx + ny * bw;
+      cropY = by + nx * bh;
+      cropW = nh * bw;
+      cropH = nw * bh;
+    } else if (rot === 180) {
+      cropX = bx + (1 - nx - nw) * bw;
+      cropY = by + ny * bh;
+      cropW = nw * bw;
+      cropH = nh * bh;
+    } else if (rot === 270) {
+      cropX = bx + (1 - ny - nh) * bw;
+      cropY = by + (1 - nx - nw) * bh;
+      cropW = nh * bw;
+      cropH = nw * bh;
+    }
+
+    const safeW = Math.max(36, cropW);
+    const safeH = Math.max(36, cropH);
+    page.setCropBox(cropX, cropY, safeW, safeH);
+    page.setMediaBox(cropX, cropY, safeW, safeH);
+  }
+
+  return pdfDoc.save({ useObjectStreams: true });
+}
+
 export async function compressPdfBytes(sourceBytes: Uint8Array): Promise<Uint8Array> {
   const src = await PDFDocument.load(sourceBytes, { ignoreEncryption: true });
   return src.save({
@@ -619,12 +859,22 @@ export async function compressPdfBytes(sourceBytes: Uint8Array): Promise<Uint8Ar
 }
 
 export async function createPdfFromLocalFiles(
-  files: Array<{ name: string; type: string; bytes: Uint8Array }>
+  files: Array<{ name: string; type: string; bytes: Uint8Array }>,
+  options?: { fontFamily?: string; fontBytes?: Uint8Array }
 ): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
   doc.setTitle('Created with RJSP PDF Reader');
   doc.setCreator('RJSP PDF Reader');
-  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const fontCache = new Map<string, PDFFont>();
+  const fontBytesMap =
+    options?.fontFamily && options.fontBytes ? { [options.fontFamily]: options.fontBytes } : undefined;
+  const font = await resolveCustomOrStandardFont(
+    doc,
+    options?.fontFamily,
+    fontBytesMap,
+    fontCache,
+    false
+  );
 
   for (const file of files) {
     const lower = file.name.toLowerCase();
@@ -680,6 +930,8 @@ export interface WatermarkAndHeaderOptions {
   pageNumberFormat?: 'page-of' | 'slash' | 'number';
   pageNumberPosition?: 'bottom-center' | 'bottom-right' | 'top-right';
   targetPages?: number[]; // 1-indexed; defaults to all pages
+  fontFamily?: string;
+  fontBytes?: Uint8Array;
 }
 
 export async function applyWatermarkAndHeaders(
@@ -687,8 +939,23 @@ export async function applyWatermarkAndHeaders(
   opts: WatermarkAndHeaderOptions
 ): Promise<Uint8Array> {
   const pdfDoc = await PDFDocument.load(sourceBytes, { ignoreEncryption: true });
-  const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
-  const boldFont = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  const fontCache = new Map<string, PDFFont>();
+  const fontBytesMap =
+    opts.fontFamily && opts.fontBytes ? { [opts.fontFamily]: opts.fontBytes } : undefined;
+  const font = await resolveCustomOrStandardFont(
+    pdfDoc,
+    opts.fontFamily,
+    fontBytesMap,
+    fontCache,
+    false
+  );
+  const boldFont = await resolveCustomOrStandardFont(
+    pdfDoc,
+    opts.fontFamily,
+    fontBytesMap,
+    fontCache,
+    true
+  );
   const pages = pdfDoc.getPages();
   const totalPages = pages.length;
   const allowed =

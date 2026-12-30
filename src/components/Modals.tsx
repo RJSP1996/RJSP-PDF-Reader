@@ -4,17 +4,23 @@ import {
   ArrowLeft,
   ArrowRight,
   Check,
+  Copy,
+  Crop,
   FilePlus2,
   FolderPlus,
   GripVertical,
   KeyRound,
   Layers,
+  Lock,
   Minimize2,
+  Plus,
+  RefreshCw,
   RotateCw,
   Scissors,
   ShieldCheck,
   Stamp,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import type {
@@ -22,6 +28,7 @@ import type {
   OpenDocumentTab,
   PageFilterMode,
   ReaderSettings,
+  SystemFontOption,
   ThemeMode,
   ViewMode,
   ZoomPreset,
@@ -31,6 +38,7 @@ import {
   applyWatermarkAndHeaders,
   compressPdfBytes,
   createPdfFromLocalFiles,
+  cropPdfPages,
   extractPagesAsPdf,
   mergePdfBuffers,
   rebuildPdfWithOrder,
@@ -38,35 +46,44 @@ import {
   savePdfWithEdits,
 } from '../engine/pdfEditorService';
 import { renderRedactedPagesToPng } from '../engine/pdfDocumentService';
+import { encryptPdfBytes } from '../engine/pdfSecurityService';
 import { desktopBridge } from '../services/desktopBridge';
+import {
+  collectFontBytesForAnnotations,
+  getSystemFontBytes,
+} from '../services/systemFontService';
 
 // ---------------------------------------------------------------------------
-// 1. Page & File Management Modal (Organize, Merge, Split, Compress, Create)
+// 1. Page & File Management Modal (Organize, Crop, Merge, Split, Compress, Create)
 // ---------------------------------------------------------------------------
 interface PageToolsModalProps {
   activeDoc: OpenDocumentTab | null;
   proxy?: PDFDocumentProxy | null;
-  initialTab?: 'organize' | 'merge' | 'split' | 'create' | 'watermark' | 'privacy';
+  initialTab?: 'organize' | 'crop' | 'merge' | 'split' | 'create' | 'watermark' | 'privacy' | 'security';
+  systemFonts?: SystemFontOption[];
+  onDetectSystemFonts?: () => void;
+  onUploadFontFile?: (file: File) => Promise<void> | void;
   onClose: () => void;
   onReplaceActiveDocBytes: (newBytes: Uint8Array, newFileName?: string) => Promise<void>;
   onOpenNewDocBytes: (bytes: Uint8Array, fileName: string) => Promise<void>;
 }
 
 interface PageOrderItem {
-  pageNumber: number;
+  uid: string;
+  pageNumber: number | 'blank';
   rotationDelta: number;
 }
 
 const OrganizeThumbCanvas: React.FC<{
   proxy: PDFDocumentProxy | null | undefined;
-  pageNumber: number;
+  pageNumber: number | 'blank';
   rotationDelta: number;
 }> = ({ proxy, pageNumber, rotationDelta }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
-    if (!proxy) return;
+    if (!proxy || pageNumber === 'blank') return;
     let cancelled = false;
     let task: any = null;
 
@@ -105,6 +122,23 @@ const OrganizeThumbCanvas: React.FC<{
     };
   }, [proxy, pageNumber, rotationDelta]);
 
+  if (pageNumber === 'blank') {
+    const isLandscape = rotationDelta % 180 !== 0;
+    return (
+      <div className="relative flex h-28 w-full items-center justify-center overflow-hidden rounded border border-dashed border-slate-300 bg-slate-50 dark:border-[#3e4554] dark:bg-[#191c24]">
+        <div
+          className={`flex flex-col items-center justify-center rounded border border-slate-200 bg-white shadow-2xs dark:border-[#4b5364] dark:bg-[#f8fafc] ${
+            isLandscape ? 'h-14 w-20' : 'h-20 w-14'
+          }`}
+        >
+          <span className="text-[9px] font-semibold uppercase tracking-wider text-slate-500">
+            Blank
+          </span>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="relative flex h-28 w-full items-center justify-center overflow-hidden rounded border border-slate-200 bg-white dark:border-[#373d4a]">
       <canvas
@@ -122,23 +156,140 @@ const OrganizeThumbCanvas: React.FC<{
   );
 };
 
+const CropPreviewCanvas: React.FC<{
+  proxy: PDFDocumentProxy | null | undefined;
+  pageNumber: number;
+  extraRotation: number;
+  margins: { top: number; right: number; bottom: number; left: number };
+  onChangeMargins: (next: { top: number; right: number; bottom: number; left: number }) => void;
+}> = ({ proxy, pageNumber, extraRotation, margins, onChangeMargins }) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const dragStartRef = useRef<{ x: number; y: number } | null>(null);
+  const [size, setSize] = useState({ width: 220, height: 280 });
+
+  useEffect(() => {
+    if (!proxy) return;
+    let cancelled = false;
+    let task: any = null;
+    (async () => {
+      try {
+        const page = await proxy.getPage(pageNumber);
+        if (cancelled || !canvasRef.current) return;
+        const rot = (page.rotate + extraRotation) % 360;
+        const baseVp = page.getViewport({ scale: 1, rotation: rot });
+        const scale = Math.min(260 / Math.max(1, baseVp.width), 310 / Math.max(1, baseVp.height));
+        const vp = page.getViewport({ scale, rotation: rot });
+        const w = Math.max(100, Math.floor(vp.width));
+        const h = Math.max(100, Math.floor(vp.height));
+        setSize({ width: w, height: h });
+
+        const canvas = canvasRef.current;
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, w, h);
+        task = page.render({ canvas, canvasContext: ctx, viewport: vp });
+        await task.promise;
+      } catch {
+        // Ignore cancelled preview renders
+      }
+    })();
+    return () => {
+      cancelled = true;
+      try {
+        task?.cancel();
+      } catch {
+        // Ignore
+      }
+    };
+  }, [proxy, pageNumber, extraRotation]);
+
+  const toNorm = (e: React.PointerEvent<HTMLDivElement>) => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0 };
+    return {
+      x: Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width)),
+      y: Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height)),
+    };
+  };
+
+  const cropLeftPct = margins.left * 100;
+  const cropTopPct = margins.top * 100;
+  const cropWidthPct = Math.max(8, (1 - margins.left - margins.right) * 100);
+  const cropHeightPct = Math.max(8, (1 - margins.top - margins.bottom) * 100);
+
+  return (
+    <div
+      ref={containerRef}
+      style={{ width: size.width, height: size.height }}
+      onPointerDown={(e) => {
+        dragStartRef.current = toNorm(e);
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+      }}
+      onPointerMove={(e) => {
+        if (!dragStartRef.current) return;
+        const cur = toNorm(e);
+        const x1 = Math.min(dragStartRef.current.x, cur.x);
+        const x2 = Math.max(dragStartRef.current.x, cur.x);
+        const y1 = Math.min(dragStartRef.current.y, cur.y);
+        const y2 = Math.max(dragStartRef.current.y, cur.y);
+        if (x2 - x1 < 0.08 || y2 - y1 < 0.08) return;
+        onChangeMargins({
+          left: Math.min(0.48, Number(x1.toFixed(3))),
+          right: Math.min(0.48, Number((1 - x2).toFixed(3))),
+          top: Math.min(0.48, Number(y1.toFixed(3))),
+          bottom: Math.min(0.48, Number((1 - y2).toFixed(3))),
+        });
+      }}
+      onPointerUp={() => {
+        dragStartRef.current = null;
+      }}
+      data-testid="crop-preview-canvas"
+      title="Drag across page to draw custom crop area"
+      className="relative mx-auto cursor-crosshair overflow-hidden rounded border border-slate-300 bg-white shadow-md select-none dark:border-[#3d4454]"
+    >
+      <canvas ref={canvasRef} className="block h-full w-full" />
+      <div
+        className="pointer-events-none absolute border-2 border-[var(--accent-color)] shadow-[0_0_0_9999px_rgba(15,23,42,0.48)]"
+        style={{
+          left: `${cropLeftPct}%`,
+          top: `${cropTopPct}%`,
+          width: `${cropWidthPct}%`,
+          height: `${cropHeightPct}%`,
+        }}
+      />
+    </div>
+  );
+};
+
 export const PageToolsModal: React.FC<PageToolsModalProps> = ({
   activeDoc,
   proxy,
   initialTab = 'organize',
+  systemFonts = [],
+  onDetectSystemFonts,
+  onUploadFontFile,
   onClose,
   onReplaceActiveDocBytes,
   onOpenNewDocBytes,
 }) => {
+  const [selectedFontFamily, setSelectedFontFamily] = useState('Helvetica');
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
-  const [tab, setTab] = useState<'organize' | 'merge' | 'split' | 'create' | 'watermark' | 'privacy'>(
+  const [tab, setTab] = useState<
+    'organize' | 'crop' | 'merge' | 'split' | 'create' | 'watermark' | 'privacy' | 'security'
+  >(
     activeDoc
       ? initialTab
       : initialTab === 'organize' ||
+        initialTab === 'crop' ||
         initialTab === 'split' ||
         initialTab === 'watermark' ||
-        initialTab === 'privacy'
+        initialTab === 'privacy' ||
+        initialTab === 'security'
       ? 'merge'
       : initialTab
   );
@@ -152,6 +303,7 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
     if (activeDoc) {
       setPageOrder(
         Array.from({ length: activeDoc.pageCount }, (_, i) => ({
+          uid: `orig-${i + 1}`,
           pageNumber: i + 1,
           rotationDelta: 0,
         }))
@@ -192,14 +344,41 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
   const [scrubMetadata, setScrubMetadata] = useState(true);
   const [removeAttachments, setRemoveAttachments] = useState(true);
 
+  // Password & Security encryption state
+  const [secUserPassword, setSecUserPassword] = useState('');
+  const [secConfirmPassword, setSecConfirmPassword] = useState('');
+  const [secOwnerPassword, setSecOwnerPassword] = useState('');
+  const [secAllowPrint, setSecAllowPrint] = useState(true);
+  const [secAllowCopy, setSecAllowCopy] = useState(false);
+  const [secAllowModify, setSecAllowModify] = useState(false);
+  const [secAllowAnnotate, setSecAllowAnnotate] = useState(true);
+
+  // Crop state (normalized margins 0..0.45)
+  const [cropMargins, setCropMargins] = useState({ top: 0.05, right: 0.05, bottom: 0.05, left: 0.05 });
+  const [cropScope, setCropScope] = useState<'current' | 'all' | 'range'>('all');
+  const [cropRangeInput, setCropRangeInput] = useState('1');
+  useEffect(() => {
+    if (activeDoc) {
+      setCropRangeInput(String(activeDoc.currentPage));
+    }
+  }, [activeDoc?.id, activeDoc?.currentPage]);
+
   const handleApplyOrganize = async () => {
     if (!activeDoc || pageOrder.length === 0) return;
     setBusy(true);
     setErrorMsg(null);
     try {
-      const updated = await rebuildPdfWithOrder(activeDoc.bytes, pageOrder);
+      const refDim = activeDoc.pageDimensions[0] ?? { width: 612, height: 792 };
+      const updated = await rebuildPdfWithOrder(
+        activeDoc.bytes,
+        pageOrder.map((item) => ({
+          pageNumber: item.pageNumber,
+          rotationDelta: item.rotationDelta,
+          blankSize: item.pageNumber === 'blank' ? refDim : undefined,
+        }))
+      );
       await onReplaceActiveDocBytes(updated);
-      setStatusMsg('Updated page order and rotations locally.');
+      setStatusMsg('Updated page order, blank pages, and rotations locally.');
     } catch (err: any) {
       setErrorMsg(err?.message || 'Failed to update PDF pages.');
     } finally {
@@ -296,7 +475,11 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
     setBusy(true);
     setErrorMsg(null);
     try {
-      const out = await createPdfFromLocalFiles(sourceFiles);
+      const fontBytes = await getSystemFontBytes(selectedFontFamily);
+      const out = await createPdfFromLocalFiles(sourceFiles, {
+        fontFamily: selectedFontFamily,
+        fontBytes: fontBytes ?? undefined,
+      });
       await onOpenNewDocBytes(out, 'Created_Document.pdf');
       onClose();
     } catch (err: any) {
@@ -322,6 +505,7 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
       if (wmRangeInput.trim() && (!targetPages || targetPages.length === 0)) {
         throw new Error('Enter a valid target page range (e.g. 1-3, 5) or leave blank for all.');
       }
+      const fontBytes = await getSystemFontBytes(selectedFontFamily);
       const updated = await applyWatermarkAndHeaders(activeDoc.bytes, {
         watermarkText,
         watermarkColor,
@@ -335,6 +519,8 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
         pageNumberFormat,
         pageNumberPosition,
         targetPages,
+        fontFamily: selectedFontFamily,
+        fontBytes: fontBytes ?? undefined,
       });
       await onReplaceActiveDocBytes(updated);
       setStatusMsg(
@@ -362,12 +548,14 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
       let rasterizedRedactedPages: Record<number, Uint8Array> | undefined;
       const hasRedactions = activeDoc.annotations.some((a) => a.type === 'redact');
       if (applyRedactions && hasRedactions) {
+        const fontBytesMap = await collectFontBytesForAnnotations(activeDoc.annotations);
         const preSaved = await savePdfWithEdits(activeDoc.bytes, {
           annotations: activeDoc.annotations,
           bookmarks: [],
           pageRotations: activeDoc.pageRotations,
           formValues: activeDoc.formValues,
           compress: false,
+          fontBytesMap,
         });
         rasterizedRedactedPages = await renderRedactedPagesToPng(preSaved, activeDoc.annotations, 2);
       }
@@ -394,6 +582,104 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
       }
     } catch (err: any) {
       setErrorMsg(err?.message || 'Failed to sanitize PDF.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleApplyCrop = async (mode: 'replace' | 'export') => {
+    if (!activeDoc) return;
+    setBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const targetPages =
+        cropScope === 'current'
+          ? [activeDoc.currentPage]
+          : cropScope === 'range'
+          ? parsePageRange(cropRangeInput, activeDoc.pageCount)
+          : undefined;
+      if (cropScope === 'range' && (!targetPages || targetPages.length === 0)) {
+        throw new Error('Enter a valid page range to crop.');
+      }
+      const cropRect = {
+        x: cropMargins.left,
+        y: cropMargins.top,
+        width: Math.max(0.08, 1 - cropMargins.left - cropMargins.right),
+        height: Math.max(0.08, 1 - cropMargins.top - cropMargins.bottom),
+      };
+      const cropped = await cropPdfPages(activeDoc.bytes, { cropRect, targetPages });
+      if (mode === 'export') {
+        const outName = activeDoc.fileName.replace(/\.pdf$/i, '') + '_cropped.pdf';
+        const res = await desktopBridge.savePdfDialog(outName, cropped);
+        if (res.saved) {
+          setStatusMsg(`Exported cropped PDF to ${res.fileName || outName}.`);
+        }
+      } else {
+        await onReplaceActiveDocBytes(cropped);
+        setStatusMsg(
+          cropScope === 'current'
+            ? `Cropped page ${activeDoc.currentPage} locally.`
+            : cropScope === 'range'
+            ? `Cropped ${targetPages?.length ?? 0} page(s) locally.`
+            : `Cropped all ${activeDoc.pageCount} pages locally.`
+        );
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to crop PDF pages.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleProtectPdf = async (mode: 'export' | 'replace') => {
+    if (!activeDoc) return;
+    if (!secUserPassword && !secOwnerPassword) {
+      setErrorMsg('Enter a User Password (to open) or an Owner Password (for permissions).');
+      return;
+    }
+    if (secUserPassword && secUserPassword !== secConfirmPassword) {
+      setErrorMsg('User Password and Confirm Password do not match.');
+      return;
+    }
+    setBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const fontBytesMap = await collectFontBytesForAnnotations(activeDoc.annotations);
+      const baseBytes =
+        activeDoc.dirty || activeDoc.annotations.length > 0
+          ? await savePdfWithEdits(activeDoc.bytes, {
+              annotations: activeDoc.annotations,
+              bookmarks: activeDoc.bookmarks,
+              pageRotations: activeDoc.pageRotations,
+              formValues: activeDoc.formValues,
+              compress: false,
+              fontBytesMap,
+            })
+          : activeDoc.bytes;
+      const encrypted = await encryptPdfBytes(baseBytes, {
+        userPassword: secUserPassword,
+        ownerPassword: secOwnerPassword || undefined,
+        permissions: {
+          allowPrint: secAllowPrint,
+          allowCopy: secAllowCopy,
+          allowModify: secAllowModify,
+          allowAnnotate: secAllowAnnotate,
+        },
+      });
+      if (mode === 'export') {
+        const outName = activeDoc.fileName.replace(/\.pdf$/i, '') + '_protected.pdf';
+        const res = await desktopBridge.savePdfDialog(outName, encrypted);
+        if (res.saved) {
+          setStatusMsg(`Saved password-protected PDF to ${res.fileName || outName}.`);
+        }
+      } else {
+        await onReplaceActiveDocBytes(encrypted);
+        setStatusMsg('Applied 128-bit RC4 password protection locally.');
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to encrypt PDF.');
     } finally {
       setBusy(false);
     }
@@ -428,9 +714,11 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
           {(
             [
               { id: 'organize', label: 'Organize & Compress', icon: Layers, needsDoc: true },
+              { id: 'crop', label: 'Crop Pages', icon: Crop, needsDoc: true },
               { id: 'split', label: 'Split & Extract', icon: Scissors, needsDoc: true },
               { id: 'watermark', label: 'Watermark & Page #', icon: Stamp, needsDoc: true },
               { id: 'privacy', label: 'Sanitize & Redact', icon: ShieldCheck, needsDoc: true },
+              { id: 'security', label: 'Password & Security', icon: Lock, needsDoc: true },
               { id: 'merge', label: 'Merge PDFs', icon: FolderPlus, needsDoc: false },
               { id: 'create', label: 'Create from Files', icon: FilePlus2, needsDoc: false },
             ] as const
@@ -477,18 +765,36 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-slate-600 dark:text-[#a2a9b5]">
-                  Drag cards to reorder, rotate, or delete pages in{' '}
+                  Drag cards to reorder, duplicate, insert blank pages, rotate, or delete in{' '}
                   <strong className="text-slate-900 dark:text-white">{activeDoc.fileName}</strong>.
                 </p>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={handleCompressActive}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 px-3 py-1.5 font-medium hover:bg-slate-100 dark:border-[#39404e] dark:hover:bg-[#2b303a] cursor-pointer"
-                >
-                  <Minimize2 className="h-3.5 w-3.5 text-[var(--accent-color)]" />
-                  Optimize / Compress PDF
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    data-testid="insert-blank-page-btn"
+                    onClick={() => {
+                      const uid = `blank-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+                      setPageOrder((prev) => [
+                        ...prev,
+                        { uid, pageNumber: 'blank', rotationDelta: 0 },
+                      ]);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 px-3 py-1.5 font-medium hover:bg-slate-100 dark:border-[#39404e] dark:hover:bg-[#2b303a] cursor-pointer"
+                  >
+                    <Plus className="h-3.5 w-3.5 text-[var(--accent-color)]" />
+                    Insert Blank Page
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleCompressActive}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 px-3 py-1.5 font-medium hover:bg-slate-100 dark:border-[#39404e] dark:hover:bg-[#2b303a] cursor-pointer"
+                  >
+                    <Minimize2 className="h-3.5 w-3.5 text-[var(--accent-color)]" />
+                    Optimize / Compress PDF
+                  </button>
+                </div>
               </div>
 
               <div
@@ -498,9 +804,13 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
                 {pageOrder.map((item, idx) => {
                   const isDragging = dragIndex === idx;
                   const isTarget = dragOverIndex === idx && dragIndex !== idx;
+                  const baseRot =
+                    item.pageNumber === 'blank'
+                      ? 0
+                      : activeDoc.pageRotations[item.pageNumber] ?? 0;
                   return (
                     <div
-                      key={`${item.pageNumber}-${idx}`}
+                      key={item.uid}
                       draggable
                       onDragStart={(e) => {
                         setDragIndex(idx);
@@ -546,7 +856,7 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
                           #{idx + 1}
                         </span>
                         <span className="text-[10px] text-slate-500 dark:text-[#8f96a3]">
-                          Orig p.{item.pageNumber}
+                          {item.pageNumber === 'blank' ? 'Blank' : `Orig p.${item.pageNumber}`}
                           {item.rotationDelta !== 0 && (
                             <span className="ml-1 text-[var(--accent-color)]">
                               +{item.rotationDelta}°
@@ -558,7 +868,7 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
                       <OrganizeThumbCanvas
                         proxy={proxy}
                         pageNumber={item.pageNumber}
-                        rotationDelta={(activeDoc.pageRotations[item.pageNumber] ?? 0) + item.rotationDelta}
+                        rotationDelta={baseRot + item.rotationDelta}
                       />
 
                       <div className="flex items-center justify-between gap-0.5 pt-0.5">
@@ -566,7 +876,7 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
                           <button
                             type="button"
                             disabled={idx === 0}
-                            aria-label={`Move page ${item.pageNumber} earlier`}
+                            aria-label={`Move page ${idx + 1} earlier`}
                             title="Move Earlier"
                             onClick={() => {
                               const copy = [...pageOrder];
@@ -580,7 +890,7 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
                           <button
                             type="button"
                             disabled={idx === pageOrder.length - 1}
-                            aria-label={`Move page ${item.pageNumber} later`}
+                            aria-label={`Move page ${idx + 1} later`}
                             title="Move Later"
                             onClick={() => {
                               const copy = [...pageOrder];
@@ -596,7 +906,25 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
                         <div className="flex items-center gap-0.5">
                           <button
                             type="button"
-                            aria-label={`Rotate page ${item.pageNumber}`}
+                            aria-label={`Duplicate page ${idx + 1}`}
+                            title="Duplicate Page"
+                            onClick={() => {
+                              const copy = [...pageOrder];
+                              const dupUid = `dup-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+                              copy.splice(idx + 1, 0, {
+                                uid: dupUid,
+                                pageNumber: item.pageNumber,
+                                rotationDelta: item.rotationDelta,
+                              });
+                              setPageOrder(copy);
+                            }}
+                            className="rounded p-1 hover:bg-slate-200 dark:hover:bg-[#2d323e] cursor-pointer"
+                          >
+                            <Copy className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Rotate page ${idx + 1}`}
                             title="Rotate 90°"
                             onClick={() => {
                               const copy = [...pageOrder];
@@ -613,7 +941,7 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
                           <button
                             type="button"
                             disabled={pageOrder.length <= 1}
-                            aria-label={`Delete page ${item.pageNumber}`}
+                            aria-label={`Delete page ${idx + 1}`}
                             title="Remove Page"
                             onClick={() => setPageOrder(pageOrder.filter((_, i) => i !== idx))}
                             className="rounded p-1 text-red-500 hover:bg-red-500/15 disabled:opacity-30 cursor-pointer"
@@ -770,6 +1098,62 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
                     className="hidden"
                   />
                 </label>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 dark:border-[#2e3440] dark:bg-[#191c22]">
+                <span className="font-medium text-slate-700 dark:text-[#cbd0d8]">
+                  Text Document Font
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <select
+                    value={selectedFontFamily}
+                    onChange={(e) => setSelectedFontFamily(e.target.value)}
+                    aria-label="Create PDF Font"
+                    className="h-7 max-w-[190px] rounded border border-slate-300 bg-white px-2 text-xs dark:border-[#39404e] dark:bg-[#17191e]"
+                  >
+                    {(systemFonts.length > 0
+                      ? systemFonts
+                      : [
+                          { family: 'Helvetica', source: 'standard' as const },
+                          { family: 'Times New Roman', source: 'standard' as const },
+                          { family: 'Courier New', source: 'standard' as const },
+                        ]
+                    ).map((f) => (
+                      <option key={f.family} value={f.family}>
+                        {f.family}
+                      </option>
+                    ))}
+                  </select>
+                  {onDetectSystemFonts && (
+                    <button
+                      type="button"
+                      onClick={onDetectSystemFonts}
+                      className="inline-flex h-7 items-center gap-1 rounded border border-slate-300 bg-white px-2 text-[11px] font-medium hover:bg-slate-100 dark:border-[#39404e] dark:bg-[#17191e] dark:hover:bg-[#2a2f3a] cursor-pointer"
+                    >
+                      <RefreshCw className="h-3 w-3 text-[var(--accent-color)]" />
+                      Detect Fonts
+                    </button>
+                  )}
+                  {onUploadFontFile && (
+                    <label className="inline-flex h-7 cursor-pointer items-center gap-1 rounded border border-slate-300 bg-white px-2 text-[11px] font-medium hover:bg-slate-100 dark:border-[#39404e] dark:bg-[#17191e] dark:hover:bg-[#2a2f3a]">
+                      <Upload className="h-3 w-3" />
+                      .ttf/.otf
+                      <input
+                        type="file"
+                        accept=".ttf,.otf"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          if (file) {
+                            await onUploadFontFile(file);
+                            setSelectedFontFamily(file.name.replace(/\.(ttf|otf|ttc)$/i, '').trim());
+                          }
+                        }}
+                        className="hidden"
+                      />
+                    </label>
+                  )}
+                </div>
               </div>
 
               {sourceFiles.length === 0 ? (
@@ -988,6 +1372,43 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
                 </label>
               </div>
 
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 dark:border-[#2e3440] dark:bg-[#191c22]">
+                <span className="font-medium text-slate-700 dark:text-[#cbd0d8]">
+                  Typography Font ({systemFonts.length} available)
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <select
+                    value={selectedFontFamily}
+                    onChange={(e) => setSelectedFontFamily(e.target.value)}
+                    aria-label="Watermark and Header Font"
+                    className="h-7 max-w-[190px] rounded border border-slate-300 bg-white px-2 text-xs dark:border-[#39404e] dark:bg-[#17191e]"
+                  >
+                    {(systemFonts.length > 0
+                      ? systemFonts
+                      : [
+                          { family: 'Helvetica', source: 'standard' as const },
+                          { family: 'Times New Roman', source: 'standard' as const },
+                          { family: 'Courier New', source: 'standard' as const },
+                        ]
+                    ).map((f) => (
+                      <option key={f.family} value={f.family}>
+                        {f.family}
+                      </option>
+                    ))}
+                  </select>
+                  {onDetectSystemFonts && (
+                    <button
+                      type="button"
+                      onClick={onDetectSystemFonts}
+                      className="inline-flex h-7 items-center gap-1 rounded border border-slate-300 bg-white px-2 text-[11px] font-medium hover:bg-slate-100 dark:border-[#39404e] dark:bg-[#17191e] dark:hover:bg-[#2a2f3a] cursor-pointer"
+                    >
+                      <RefreshCw className="h-3 w-3 text-[var(--accent-color)]" />
+                      Detect
+                    </button>
+                  )}
+                </div>
+              </div>
+
               <div className="flex justify-end">
                 <button
                   type="button"
@@ -1146,6 +1567,290 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
                 >
                   <ShieldCheck className="h-3.5 w-3.5" />
                   Apply to Current Tab
+                </button>
+              </div>
+            </div>
+          )}
+
+          {tab === 'crop' && activeDoc && (
+            <div className="space-y-4" data-testid="crop-panel">
+              <p className="text-slate-600 dark:text-[#a2a9b5]">
+                Drag a box across page {activeDoc.currentPage} or adjust margins to crop visible PDF bounds cleanly.
+              </p>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="flex flex-col items-center justify-center rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-[#2e3440] dark:bg-[#17191e]">
+                  <CropPreviewCanvas
+                    proxy={proxy}
+                    pageNumber={activeDoc.currentPage}
+                    extraRotation={activeDoc.pageRotations[activeDoc.currentPage] ?? 0}
+                    margins={cropMargins}
+                    onChangeMargins={setCropMargins}
+                  />
+                  {(() => {
+                    const dim = activeDoc.pageDimensions[activeDoc.currentPage - 1] ?? {
+                      width: 612,
+                      height: 792,
+                    };
+                    const outW = Math.round(dim.width * Math.max(0.08, 1 - cropMargins.left - cropMargins.right));
+                    const outH = Math.round(dim.height * Math.max(0.08, 1 - cropMargins.top - cropMargins.bottom));
+                    return (
+                      <span className="mt-2 font-mono-tabular text-[11px] text-slate-500 dark:text-[#9ca3af]">
+                        Output size: {outW} × {outH} pt
+                      </span>
+                    );
+                  })()}
+                </div>
+
+                <div className="space-y-3">
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      { label: 'Reset 0%', val: { top: 0, right: 0, bottom: 0, left: 0 } },
+                      { label: 'Trim 5%', val: { top: 0.05, right: 0.05, bottom: 0.05, left: 0.05 } },
+                      { label: 'Trim 10%', val: { top: 0.1, right: 0.1, bottom: 0.1, left: 0.1 } },
+                      { label: 'Top Half', val: { top: 0, right: 0, bottom: 0.5, left: 0 } },
+                    ].map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => setCropMargins(preset.val)}
+                        className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium hover:bg-slate-100 dark:border-[#39404e] dark:bg-[#242831] dark:hover:bg-[#2d323e] cursor-pointer"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {(
+                    [
+                      { key: 'top', label: 'Top Margin', opposite: 'bottom' },
+                      { key: 'bottom', label: 'Bottom Margin', opposite: 'top' },
+                      { key: 'left', label: 'Left Margin', opposite: 'right' },
+                      { key: 'right', label: 'Right Margin', opposite: 'left' },
+                    ] as const
+                  ).map((edge) => {
+                    const maxAllowed = Math.max(0, 0.88 - cropMargins[edge.opposite]);
+                    const pct = Math.round(cropMargins[edge.key] * 100);
+                    return (
+                      <label key={edge.key} className="block space-y-1">
+                        <div className="flex justify-between text-[11px] text-slate-600 dark:text-[#b4bac4]">
+                          <span>{edge.label}</span>
+                          <span className="font-mono-tabular font-semibold">{pct}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={Math.min(45, Math.round(maxAllowed * 100))}
+                          value={pct}
+                          onChange={(e) => {
+                            const nextVal = Math.min(maxAllowed, Number(e.target.value) / 100);
+                            setCropMargins((prev) => ({ ...prev, [edge.key]: nextVal }));
+                          }}
+                          className="w-full accent-[var(--accent-color)]"
+                        />
+                      </label>
+                    );
+                  })}
+
+                  <div className="space-y-1.5 rounded-lg border border-slate-200 p-2.5 dark:border-[#2e3440]">
+                    <span className="block text-[11px] font-semibold text-slate-700 dark:text-[#c7ccd4]">
+                      Apply Crop To
+                    </span>
+                    <div className="flex flex-wrap gap-2 text-[11px]">
+                      <label className="flex items-center gap-1 cursor-pointer">
+                        <input
+                          type="radio"
+                          name="crop-scope"
+                          checked={cropScope === 'current'}
+                          onChange={() => setCropScope('current')}
+                          className="accent-[var(--accent-color)]"
+                        />
+                        Current (p.{activeDoc.currentPage})
+                      </label>
+                      <label className="flex items-center gap-1 cursor-pointer">
+                        <input
+                          type="radio"
+                          name="crop-scope"
+                          checked={cropScope === 'all'}
+                          onChange={() => setCropScope('all')}
+                          className="accent-[var(--accent-color)]"
+                        />
+                        All ({activeDoc.pageCount})
+                      </label>
+                      <label className="flex items-center gap-1 cursor-pointer">
+                        <input
+                          type="radio"
+                          name="crop-scope"
+                          checked={cropScope === 'range'}
+                          onChange={() => setCropScope('range')}
+                          className="accent-[var(--accent-color)]"
+                        />
+                        Range
+                      </label>
+                    </div>
+                    {cropScope === 'range' && (
+                      <input
+                        type="text"
+                        value={cropRangeInput}
+                        onChange={(e) => setCropRangeInput(e.target.value)}
+                        placeholder={`e.g. 1-${activeDoc.pageCount}`}
+                        className="h-7 w-full rounded border border-slate-300 bg-white px-2 font-mono-tabular text-xs dark:border-[#39404e] dark:bg-[#17191e]"
+                      />
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => handleApplyCrop('export')}
+                  className="rounded-lg border border-slate-300 px-4 py-2 font-medium hover:bg-slate-100 disabled:opacity-50 dark:border-[#39404e] dark:hover:bg-[#2b303a] cursor-pointer"
+                >
+                  Export Cropped Copy...
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  data-testid="apply-crop-btn"
+                  onClick={() => handleApplyCrop('replace')}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-color)] px-4 py-2 font-semibold text-white hover:brightness-110 disabled:opacity-50 cursor-pointer"
+                >
+                  <Crop className="h-3.5 w-3.5" />
+                  Apply Crop to Tab
+                </button>
+              </div>
+            </div>
+          )}
+
+          {tab === 'security' && activeDoc && (
+            <div className="space-y-4" data-testid="security-panel">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-slate-600 dark:text-[#a2a9b5]">
+                  Encrypt <strong className="text-slate-900 dark:text-white">{activeDoc.fileName}</strong> offline using ISO 32000-1 Standard Security (128-bit RC4).
+                </p>
+                <span
+                  data-testid="security-status-badge"
+                  className={`rounded border px-2 py-0.5 font-mono-tabular text-[11px] font-medium ${
+                    activeDoc.metadata.isEncrypted
+                      ? 'border-amber-500/40 bg-amber-500/15 text-amber-500'
+                      : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-500'
+                  }`}
+                >
+                  {activeDoc.metadata.isEncrypted ? 'Encrypted' : 'Unprotected'}
+                </span>
+              </div>
+
+              <div className="space-y-3 rounded-lg border border-slate-200 p-3.5 dark:border-[#2e3440]">
+                <div className="font-semibold text-slate-800 dark:text-white">
+                  Password Credentials
+                </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-500 dark:text-[#9ca3af]">
+                      Open Password (User)
+                    </span>
+                    <input
+                      type="password"
+                      value={secUserPassword}
+                      onChange={(e) => setSecUserPassword(e.target.value)}
+                      placeholder="Required to open PDF"
+                      data-testid="security-user-password"
+                      className="h-8 w-full rounded border border-slate-300 bg-white px-2.5 text-xs dark:border-[#39404e] dark:bg-[#17191e]"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-500 dark:text-[#9ca3af]">
+                      Confirm Open Password
+                    </span>
+                    <input
+                      type="password"
+                      value={secConfirmPassword}
+                      onChange={(e) => setSecConfirmPassword(e.target.value)}
+                      placeholder="Re-enter open password"
+                      data-testid="security-confirm-password"
+                      className="h-8 w-full rounded border border-slate-300 bg-white px-2.5 text-xs dark:border-[#39404e] dark:bg-[#17191e]"
+                    />
+                  </label>
+                </div>
+                <label className="block space-y-1">
+                  <span className="text-[11px] text-slate-500 dark:text-[#9ca3af]">
+                    Permissions Password (Owner, optional)
+                  </span>
+                  <input
+                    type="password"
+                    value={secOwnerPassword}
+                    onChange={(e) => setSecOwnerPassword(e.target.value)}
+                    placeholder="Defaults to Open Password if left blank"
+                    data-testid="security-owner-password"
+                    className="h-8 w-full rounded border border-slate-300 bg-white px-2.5 text-xs dark:border-[#39404e] dark:bg-[#17191e]"
+                  />
+                </label>
+              </div>
+
+              <div className="space-y-2 rounded-lg border border-slate-200 p-3.5 dark:border-[#2e3440]">
+                <div className="mb-1 font-semibold text-slate-800 dark:text-white">
+                  Document Permissions
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {[
+                    {
+                      label: 'Allow Printing',
+                      checked: secAllowPrint,
+                      onChange: setSecAllowPrint,
+                      testId: 'perm-print',
+                    },
+                    {
+                      label: 'Allow Copying Text & Images',
+                      checked: secAllowCopy,
+                      onChange: setSecAllowCopy,
+                      testId: 'perm-copy',
+                    },
+                    {
+                      label: 'Allow Modifying Document',
+                      checked: secAllowModify,
+                      onChange: setSecAllowModify,
+                      testId: 'perm-modify',
+                    },
+                    {
+                      label: 'Allow Annotations & Form Fill',
+                      checked: secAllowAnnotate,
+                      onChange: setSecAllowAnnotate,
+                      testId: 'perm-annotate',
+                    },
+                  ].map((item) => (
+                    <label
+                      key={item.testId}
+                      className="flex cursor-pointer items-center gap-2 rounded border border-slate-200 bg-slate-50 px-2.5 py-2 dark:border-[#323846] dark:bg-[#191c22]"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={item.checked}
+                        data-testid={item.testId}
+                        onChange={(e) => item.onChange(e.target.checked)}
+                        className="accent-[var(--accent-color)]"
+                      />
+                      <span>{item.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              <p className="text-[11px] text-slate-500 dark:text-[#8f96a3]">
+                Compatible with Adobe Acrobat, Microsoft Edge, Chrome, Preview, and RJSP PDF Reader. Encryption runs 100% locally with zero cloud uploads.
+              </p>
+
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  data-testid="protect-save-btn"
+                  onClick={() => handleProtectPdf('export')}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-color)] px-4 py-2 font-semibold text-white hover:brightness-110 disabled:opacity-50 cursor-pointer"
+                >
+                  <Lock className="h-3.5 w-3.5" />
+                  Protect &amp; Save Encrypted PDF...
                 </button>
               </div>
             </div>
@@ -1371,6 +2076,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {section === 'shortcuts' && (
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {[
+                ['Ctrl + K', 'Command Palette & Page Jump'],
                 ['Ctrl + O', 'Open PDF file'],
                 ['Ctrl + S', 'Save PDF with annotations'],
                 ['Ctrl + Shift + S', 'Save PDF As'],

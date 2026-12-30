@@ -10,7 +10,7 @@ const ICO_DEST = path.join(ROOT, 'build-kit/icons/rjsp-pdf-reader.ico');
 const PUBLIC_FAVICON = path.join(ROOT, 'public/favicon.ico');
 const PUBLIC_ICON_256 = path.join(ROOT, 'public/icon-256.png');
 const VERSION_META = JSON.parse(fs.readFileSync(path.join(ROOT, 'version.json'), 'utf8'));
-const APP_VERSION = VERSION_META.version || '1.3.0';
+const APP_VERSION = VERSION_META.version || '1.6.0';
 
 fs.mkdirSync(PNG_DIR, { recursive: true });
 fs.mkdirSync(path.join(ROOT, 'public/samples'), { recursive: true });

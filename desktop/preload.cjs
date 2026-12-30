@@ -1,7 +1,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 const versionArg = process.argv.find((arg) => arg.startsWith('--rjsp-version='));
-const appVersion = versionArg ? versionArg.slice('--rjsp-version='.length) : '1.3.0';
+const appVersion = versionArg ? versionArg.slice('--rjsp-version='.length) : '1.6.0';
 
 contextBridge.exposeInMainWorld('rjspDesktop', {
   isDesktop: true,
@@ -30,4 +30,6 @@ contextBridge.exposeInMainWorld('rjspDesktop', {
   setContextMenu: (enabled) => ipcRenderer.invoke('rjsp:set-context-menu', Boolean(enabled)),
   loadSessionTabs: () => ipcRenderer.invoke('rjsp:load-session-tabs'),
   saveSessionTabs: (session) => ipcRenderer.invoke('rjsp:save-session-tabs', session),
+  listSystemFonts: () => ipcRenderer.invoke('rjsp:list-system-fonts'),
+  readSystemFont: (filePath) => ipcRenderer.invoke('rjsp:read-system-font', filePath),
 });

@@ -1,7 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { PDFDocument } from 'pdf-lib';
-import { applyWatermarkAndHeaders, sanitizeAndFlattenPdf, savePdfWithEdits } from './pdfEditorService';
+import {
+  applyWatermarkAndHeaders,
+  createPdfFromLocalFiles,
+  cropPdfPages,
+  rebuildPdfWithOrder,
+  sanitizeAndFlattenPdf,
+  savePdfWithEdits,
+} from './pdfEditorService';
 
 test('savePdfWithEdits persists AcroForm values, multi-line text, and rubber stamps', async () => {
   const doc = await PDFDocument.create();
@@ -141,3 +149,150 @@ test('sanitizeAndFlattenPdf scrubs metadata, flattens forms/annots, and applies 
   assert.equal(reloaded.getForm().getFields().length, 0);
   assert.equal(reloaded.getPage(0).node.Annots(), undefined);
 });
+
+test('savePdfWithEdits embeds PNG image annotations and rebuildPdfWithOrder handles blank & duplicated pages', async () => {
+  const doc = await PDFDocument.create();
+  const p1 = doc.addPage([612, 792]);
+  p1.drawText('Original Page 1', { x: 72, y: 700, size: 16 });
+  const sourceBytes = await doc.save();
+
+  // 1x1 transparent/colored PNG data URL
+  const tinyPngDataUrl =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+  const savedWithImage = await savePdfWithEdits(sourceBytes, {
+    annotations: [
+      {
+        id: 'img-test-1',
+        pageNumber: 1,
+        type: 'image',
+        color: '#111827',
+        opacity: 0.9,
+        strokeWidth: 1,
+        x: 0.2,
+        y: 0.25,
+        width: 0.3,
+        height: 0.2,
+        imageDataUrl: tinyPngDataUrl,
+        text: 'Inserted image',
+        author: 'Test',
+        createdAt: '2026-12-30T00:00:00.000Z',
+      },
+    ],
+    bookmarks: [],
+    pageRotations: {},
+    formValues: {},
+  });
+
+  assert.ok(savedWithImage.byteLength > sourceBytes.byteLength);
+
+  const rebuilt = await rebuildPdfWithOrder(savedWithImage, [
+    { pageNumber: 1, rotationDelta: 0 },
+    { pageNumber: 'blank', rotationDelta: 90, blankSize: { width: 612, height: 792 } },
+    { pageNumber: 1, rotationDelta: 180 },
+  ]);
+
+  const reloaded = await PDFDocument.load(rebuilt);
+  assert.equal(reloaded.getPageCount(), 3);
+  assert.equal(reloaded.getPage(1).getRotation().angle, 90);
+  assert.equal(reloaded.getPage(2).getRotation().angle, 180);
+});
+
+test('cropPdfPages updates CropBox and MediaBox for targeted and rotated pages', async () => {
+  const doc = await PDFDocument.create();
+  doc.addPage([600, 800]);
+  doc.addPage([600, 800]);
+  const sourceBytes = await doc.save();
+
+  const cropped = await cropPdfPages(sourceBytes, {
+    cropRect: { x: 0.1, y: 0.1, width: 0.5, height: 0.5 },
+    targetPages: [2],
+  });
+
+  const reloaded = await PDFDocument.load(cropped);
+  const p1Box = reloaded.getPage(0).getCropBox();
+  const p2Box = reloaded.getPage(1).getCropBox();
+  assert.equal(Math.round(p1Box.width), 600);
+  assert.equal(Math.round(p1Box.height), 800);
+  assert.equal(Math.round(p2Box.width), 300);
+  assert.equal(Math.round(p2Box.height), 400);
+  assert.equal(Math.round(p2Box.x), 60);
+  assert.equal(Math.round(p2Box.y), 320);
+});
+
+test('createPdfFromLocalFiles supports custom font family & optional TrueType bytes via fontkit', async () => {
+  let sampleTtf: Uint8Array | undefined;
+  const candidatePaths = [
+    '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+    '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf',
+  ];
+  for (const p of candidatePaths) {
+    if (fs.existsSync(p)) {
+      sampleTtf = new Uint8Array(fs.readFileSync(p));
+      break;
+    }
+  }
+
+  const created = await createPdfFromLocalFiles(
+    [
+      {
+        name: 'notes.txt',
+        type: 'text/plain',
+        bytes: new TextEncoder().encode('Line 1 custom font\nLine 2 verified'),
+      },
+    ],
+    {
+      fontFamily: sampleTtf ? 'System Sans' : 'Times New Roman',
+      fontBytes: sampleTtf,
+    }
+  );
+
+  const reloaded = await PDFDocument.load(created);
+  assert.equal(reloaded.getPageCount(), 1);
+  assert.ok(created.byteLength > 200);
+});
+
+test('savePdfWithEdits renders rich text boxes with size, bold, italic, align, and fill', async () => {
+  const doc = await PDFDocument.create();
+  doc.addPage([612, 792]);
+  const sourceBytes = await doc.save();
+
+  const saved = await savePdfWithEdits(sourceBytes, {
+    annotations: [
+      {
+        id: 'rich-txt-1',
+        pageNumber: 1,
+        type: 'text',
+        color: '#dc2626',
+        opacity: 0.95,
+        strokeWidth: 1,
+        x: 0.12,
+        y: 0.2,
+        width: 0.5,
+        height: 0.14,
+        text: 'Executive summary callout line that wraps cleanly across lines.',
+        fontFamily: 'Times New Roman',
+        fontSize: 16,
+        fontBold: true,
+        fontItalic: true,
+        textAlign: 'center',
+        backgroundColor: '#fef08a',
+        author: 'Tester',
+        createdAt: '2026-12-30T00:00:00.000Z',
+      },
+    ],
+    bookmarks: [],
+    pageRotations: {},
+    formValues: {},
+  });
+
+  const reloaded = await PDFDocument.load(saved);
+  const subject = reloaded.getSubject() || '';
+  assert.ok(subject.includes('"fontSize":16'));
+  assert.ok(subject.includes('"fontBold":true'));
+  assert.ok(subject.includes('"fontItalic":true'));
+  assert.ok(subject.includes('"textAlign":"center"'));
+  assert.ok(subject.includes('"backgroundColor":"#fef08a"'));
+  assert.ok(reloaded.getPage(0).node.Annots() !== undefined);
+});
+

@@ -21,6 +21,7 @@ export type AnnotationTool =
   | 'line'
   | 'stamp'
   | 'redact'
+  | 'image'
   | 'signature';
 
 export type PageFilterMode = 'none' | 'invert' | 'sepia';
@@ -56,8 +57,24 @@ export interface PdfAnnotation {
   stampLabel?: string; // For rubber stamp (e.g. APPROVED, CONFIDENTIAL)
   stampSubtext?: string; // Optional date/author line on rubber stamp
   imageDataUrl?: string; // For signature PNG stamp
+  fontFamily?: string; // Installed or standard font family for text/stamp annotations
+  fontSize?: number; // Pt size for text annotations (default 11, clamped 8..48)
+  fontBold?: boolean;
+  fontItalic?: boolean;
+  textAlign?: 'left' | 'center' | 'right';
+  backgroundColor?: string; // Hex fill color or empty/transparent
   author: string;
   createdAt: string;
+}
+
+export interface SystemFontOption {
+  id: string;
+  family: string;
+  fullName: string;
+  style: string;
+  source: 'desktop' | 'browser' | 'uploaded' | 'standard';
+  filePath?: string;
+  postscriptName?: string;
 }
 
 export type PdfFormFieldType = 'text' | 'checkbox' | 'radio' | 'select';
@@ -80,6 +97,14 @@ export interface PdfOutlineNode {
   title: string;
   pageNumber: number | null;
   children: PdfOutlineNode[];
+}
+
+export interface PdfPageLink {
+  id: string;
+  rect: PdfRect; // Normalized 0..1 top-down
+  url?: string;
+  destPage?: number;
+  title?: string;
 }
 
 export interface PdfAttachmentItem {

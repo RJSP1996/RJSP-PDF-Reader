@@ -1,20 +1,29 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
   ArrowUpRight,
+  Bold,
   BookOpen,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  ChevronsDown,
   Circle,
   Columns2,
+  Command,
   Contrast,
   EyeOff,
   FilePlus2,
   FileSignature,
   FolderOpen,
+  GitCompareArrows,
   Hand,
   Highlighter,
+  ImagePlus,
+  Italic,
   Layers,
   List,
   Maximize,
@@ -27,10 +36,12 @@ import {
   Presentation,
   Printer,
   Redo2,
+  RefreshCw,
   RotateCcw,
   RotateCw,
   Save,
   SaveAll,
+  ScanLine,
   ScrollText,
   Search,
   Square,
@@ -41,6 +52,7 @@ import {
   Type,
   Underline,
   Undo2,
+  Upload,
   Volume2,
   Wrench,
   X,
@@ -52,6 +64,7 @@ import type {
   OpenDocumentTab,
   PageFilterMode,
   SearchMatch,
+  SystemFontOption,
   ViewMode,
   ZoomPreset,
 } from '../types/pdf';
@@ -64,6 +77,8 @@ interface MainToolbarProps {
   showAnnotationBar: boolean;
   showSearchBar: boolean;
   showReadAloud: boolean;
+  showAutoScroll?: boolean;
+  showReadingRuler?: boolean;
   isFullScreen: boolean;
   pageFilter: PageFilterMode;
   canUndo: boolean;
@@ -72,6 +87,13 @@ interface MainToolbarProps {
   annotationColor: string;
   annotationOpacity: number;
   annotationStroke: number;
+  annotationFontFamily?: string;
+  annotationFontSize?: number;
+  annotationFontBold?: boolean;
+  annotationFontItalic?: boolean;
+  annotationTextAlign?: 'left' | 'center' | 'right';
+  annotationBgColor?: string;
+  systemFonts?: SystemFontOption[];
   selectedAnnotationId: string | null;
   searchQuery: string;
   searchCaseSensitive: boolean;
@@ -95,16 +117,29 @@ interface MainToolbarProps {
   onToggleAnnotationBar: () => void;
   onToggleSearchBar: () => void;
   onToggleReadAloud: () => void;
+  onToggleAutoScroll?: () => void;
+  onToggleReadingRuler?: () => void;
+  onOpenCommandPalette?: () => void;
+  onOpenCompare?: () => void;
   onStartPresentation: () => void;
   onToggleFullScreen: () => void;
   onUndo: () => void;
   onRedo: () => void;
   onOpenSignatureModal: () => void;
+  onInsertImage?: (dataUrl: string, aspectRatio: number) => void;
   onInsertStamp: (label: string, color: string, includeDate: boolean) => void;
   onSelectTool: (tool: AnnotationTool) => void;
   onChangeAnnotationColor: (color: string) => void;
   onChangeAnnotationOpacity: (opacity: number) => void;
   onChangeAnnotationStroke: (stroke: number) => void;
+  onChangeAnnotationFontFamily?: (family: string) => void;
+  onChangeAnnotationFontSize?: (size: number) => void;
+  onChangeAnnotationFontBold?: (bold: boolean) => void;
+  onChangeAnnotationFontItalic?: (italic: boolean) => void;
+  onChangeAnnotationTextAlign?: (align: 'left' | 'center' | 'right') => void;
+  onChangeAnnotationBgColor?: (color: string) => void;
+  onDetectSystemFonts?: () => void;
+  onUploadFontFile?: (file: File) => void;
   onDeleteSelectedAnnotation: () => void;
   onSearchQueryChange: (q: string) => void;
   onToggleCaseSensitive: () => void;
@@ -129,6 +164,8 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
   showAnnotationBar,
   showSearchBar,
   showReadAloud,
+  showAutoScroll = false,
+  showReadingRuler = false,
   isFullScreen,
   pageFilter,
   canUndo,
@@ -137,6 +174,13 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
   annotationColor,
   annotationOpacity,
   annotationStroke,
+  annotationFontFamily = 'Helvetica',
+  annotationFontSize = 12,
+  annotationFontBold = false,
+  annotationFontItalic = false,
+  annotationTextAlign = 'left',
+  annotationBgColor = '',
+  systemFonts = [],
   selectedAnnotationId,
   searchQuery,
   searchCaseSensitive,
@@ -160,27 +204,63 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
   onToggleAnnotationBar,
   onToggleSearchBar,
   onToggleReadAloud,
+  onToggleAutoScroll,
+  onToggleReadingRuler,
+  onOpenCommandPalette,
+  onOpenCompare,
   onStartPresentation,
   onToggleFullScreen,
   onUndo,
   onRedo,
   onOpenSignatureModal,
+  onInsertImage,
   onInsertStamp,
   onSelectTool,
   onChangeAnnotationColor,
   onChangeAnnotationOpacity,
   onChangeAnnotationStroke,
+  onChangeAnnotationFontFamily,
+  onChangeAnnotationFontSize,
+  onChangeAnnotationFontBold,
+  onChangeAnnotationFontItalic,
+  onChangeAnnotationTextAlign,
+  onChangeAnnotationBgColor,
+  onDetectSystemFonts,
+  onUploadFontFile,
   onDeleteSelectedAnnotation,
   onSearchQueryChange,
   onToggleCaseSensitive,
   onSearchNavigate,
   onSelectSearchMatch,
 }) => {
+  const imageInputRef = React.useRef<HTMLInputElement>(null);
+  const fontInputRef = React.useRef<HTMLInputElement>(null);
   const [pageInput, setPageInput] = useState('1');
   const [showSearchList, setShowSearchList] = useState(true);
   const [showStampMenu, setShowStampMenu] = useState(false);
   const [customStampText, setCustomStampText] = useState('');
   const [stampIncludeDate, setStampIncludeDate] = useState(true);
+
+  const handleImageFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !onInsertImage) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!dataUrl) return;
+      const img = new Image();
+      img.onload = () => {
+        const aspect = img.naturalWidth / Math.max(1, img.naturalHeight);
+        onInsertImage(dataUrl, aspect);
+      };
+      img.onerror = () => {
+        onInsertImage(dataUrl, 1.4);
+      };
+      img.src = dataUrl;
+    };
+    reader.readAsDataURL(file);
+  };
 
   useEffect(() => {
     if (activeDoc) {
@@ -286,13 +366,27 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
           <button
             type="button"
             onClick={onOpenPageTools}
-            title="Page Organizer, Merge, Split, Compress & Export"
+            title="Page Organizer, Merge, Split, Compress & Security"
             aria-label="PDF Page and File Tools"
             className={btnGhost}
           >
             <Wrench className="h-4 w-4" />
             <span className="hidden lg:inline">Tools</span>
           </button>
+
+          {onOpenCompare && (
+            <button
+              type="button"
+              onClick={onOpenCompare}
+              title="Side-by-Side PDF Compare with Synced Scrolling"
+              aria-label="Compare PDFs"
+              data-testid="open-compare-pdfs"
+              className={btnGhost}
+            >
+              <GitCompareArrows className="h-4 w-4" />
+              <span className="hidden xl:inline">Compare</span>
+            </button>
+          )}
         </div>
 
         {/* Center Group: Page Navigation & Zoom */}
@@ -509,6 +603,20 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
             <Volume2 className="h-3.5 w-3.5" />
           </button>
 
+          {onToggleAutoScroll && (
+            <button
+              type="button"
+              onClick={onToggleAutoScroll}
+              disabled={disabledDoc}
+              aria-label="Toggle Auto-Scroll Reading Mode"
+              title="Auto-Scroll Reading Mode"
+              data-testid="toggle-auto-scroll"
+              className={showAutoScroll && !disabledDoc ? btnActive : btnGhost}
+            >
+              <ChevronsDown className="h-3.5 w-3.5" />
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onStartPresentation}
@@ -542,6 +650,33 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
             <Highlighter className="h-3.5 w-3.5" />
             <span className="hidden lg:inline">Annotate</span>
           </button>
+
+          {onToggleReadingRuler && (
+            <button
+              type="button"
+              onClick={onToggleReadingRuler}
+              disabled={disabledDoc}
+              aria-label="Toggle Reading Focus Ruler"
+              title="Reading Focus Ruler (horizontal line guide)"
+              data-testid="toggle-reading-ruler"
+              className={showReadingRuler && !disabledDoc ? btnActive : btnGhost}
+            >
+              <ScanLine className="h-3.5 w-3.5" />
+            </button>
+          )}
+
+          {onOpenCommandPalette && (
+            <button
+              type="button"
+              onClick={onOpenCommandPalette}
+              aria-label="Open Command Palette"
+              title="Command Palette (Ctrl+K)"
+              data-testid="open-command-palette"
+              className={btnGhost}
+            >
+              <Command className="h-3.5 w-3.5" />
+            </button>
+          )}
 
           <button
             type="button"
@@ -652,6 +787,29 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
               <FileSignature className="h-3.5 w-3.5" />
               <span>Sign</span>
             </button>
+
+            {onInsertImage && (
+              <>
+                <input
+                  ref={imageInputRef}
+                  type="file"
+                  accept=".png,.jpg,.jpeg,image/png,image/jpeg"
+                  onChange={handleImageFileSelect}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => imageInputRef.current?.click()}
+                  aria-label="Insert Image on Page"
+                  title="Insert PNG/JPEG Image onto Current Page"
+                  data-testid="insert-image-btn"
+                  className={btnGhost}
+                >
+                  <ImagePlus className="h-3.5 w-3.5 text-[var(--accent-color)]" />
+                  <span className="hidden sm:inline text-[11px]">Image</span>
+                </button>
+              </>
+            )}
 
             <div className="relative">
               <button
@@ -789,6 +947,171 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
                 <option value={6}>6px</option>
               </select>
             </label>
+
+            {onChangeAnnotationFontFamily && (
+              <div className="flex items-center gap-1">
+                <select
+                  value={annotationFontFamily}
+                  onChange={(e) => onChangeAnnotationFontFamily(e.target.value)}
+                  aria-label="Annotation Font Family"
+                  title="Font for Text Comments & Stamps"
+                  data-testid="annotation-font-select"
+                  className="h-6 max-w-[140px] rounded border border-slate-300 bg-white px-1.5 text-[11px] dark:border-[#363c4a] dark:bg-[#17191e] dark:text-[#e5e7eb]"
+                >
+                  {(systemFonts.length > 0
+                    ? systemFonts
+                    : [
+                        { family: 'Helvetica', source: 'standard' as const },
+                        { family: 'Times New Roman', source: 'standard' as const },
+                        { family: 'Courier New', source: 'standard' as const },
+                      ]
+                  ).map((f) => (
+                    <option key={f.family} value={f.family}>
+                      {f.family}
+                    </option>
+                  ))}
+                </select>
+                {onDetectSystemFonts && (
+                  <button
+                    type="button"
+                    onClick={onDetectSystemFonts}
+                    title="Detect all fonts installed on this computer"
+                    aria-label="Detect Computer Fonts"
+                    data-testid="detect-fonts-btn"
+                    className="inline-flex h-6 items-center gap-1 rounded border border-slate-300 bg-white px-1.5 text-[10px] font-medium text-slate-700 hover:bg-slate-100 dark:border-[#363c4a] dark:bg-[#17191e] dark:text-[#d1d5db] dark:hover:bg-[#2a2f3a] cursor-pointer"
+                  >
+                    <RefreshCw className="h-3 w-3 text-[var(--accent-color)]" />
+                    <span className="hidden xl:inline">Detect</span>
+                  </button>
+                )}
+                {onUploadFontFile && (
+                  <>
+                    <input
+                      ref={fontInputRef}
+                      type="file"
+                      accept=".ttf,.otf"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (file) onUploadFontFile(file);
+                      }}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => fontInputRef.current?.click()}
+                      title="Load custom .ttf / .otf font file from computer"
+                      aria-label="Load Local Font File"
+                      className="inline-flex h-6 items-center gap-1 rounded border border-slate-300 bg-white px-1.5 text-[10px] font-medium text-slate-700 hover:bg-slate-100 dark:border-[#363c4a] dark:bg-[#17191e] dark:text-[#d1d5db] dark:hover:bg-[#2a2f3a] cursor-pointer"
+                    >
+                      <Upload className="h-3 w-3" />
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+
+            {(activeTool === 'text' ||
+              activeDoc?.annotations.find((a) => a.id === selectedAnnotationId)?.type === 'text') &&
+              onChangeAnnotationFontSize &&
+              onChangeAnnotationFontBold &&
+              onChangeAnnotationFontItalic &&
+              onChangeAnnotationTextAlign &&
+              onChangeAnnotationBgColor && (
+                <div
+                  className="flex items-center gap-1 border-l border-slate-300 pl-2 dark:border-[#323744]"
+                  data-testid="rich-text-toolbar"
+                >
+                  <input
+                    type="number"
+                    min={8}
+                    max={48}
+                    value={annotationFontSize}
+                    onChange={(e) =>
+                      onChangeAnnotationFontSize(Math.min(48, Math.max(8, Number(e.target.value) || 12)))
+                    }
+                    aria-label="Text Size"
+                    title="Text box font size (pt)"
+                    data-testid="toolbar-text-font-size"
+                    className="h-6 w-11 rounded border border-slate-300 bg-white px-1 text-center font-mono-tabular text-[11px] dark:border-[#363c4a] dark:bg-[#17191e] dark:text-[#e5e7eb]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => onChangeAnnotationFontBold(!annotationFontBold)}
+                    aria-label="Bold Text"
+                    aria-pressed={annotationFontBold}
+                    title="Bold"
+                    data-testid="toolbar-text-bold"
+                    className={`inline-flex h-6 w-6 items-center justify-center rounded border cursor-pointer ${
+                      annotationFontBold
+                        ? 'border-[var(--accent-color)] bg-[var(--accent-soft)] text-[var(--accent-color)]'
+                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-[#363c4a] dark:bg-[#17191e] dark:text-[#d1d5db]'
+                    }`}
+                  >
+                    <Bold className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeAnnotationFontItalic(!annotationFontItalic)}
+                    aria-label="Italic Text"
+                    aria-pressed={annotationFontItalic}
+                    title="Italic"
+                    data-testid="toolbar-text-italic"
+                    className={`inline-flex h-6 w-6 items-center justify-center rounded border cursor-pointer ${
+                      annotationFontItalic
+                        ? 'border-[var(--accent-color)] bg-[var(--accent-soft)] text-[var(--accent-color)]'
+                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-[#363c4a] dark:bg-[#17191e] dark:text-[#d1d5db]'
+                    }`}
+                  >
+                    <Italic className="h-3 w-3" />
+                  </button>
+                  <div className="flex items-center rounded border border-slate-300 bg-white p-0.5 dark:border-[#363c4a] dark:bg-[#17191e]">
+                    {(
+                      [
+                        { id: 'left', icon: AlignLeft, label: 'Text Align Left' },
+                        { id: 'center', icon: AlignCenter, label: 'Text Align Center' },
+                        { id: 'right', icon: AlignRight, label: 'Text Align Right' },
+                      ] as const
+                    ).map((al) => {
+                      const Icon = al.icon;
+                      return (
+                        <button
+                          key={al.id}
+                          type="button"
+                          onClick={() => onChangeAnnotationTextAlign(al.id)}
+                          aria-label={al.label}
+                          aria-pressed={annotationTextAlign === al.id}
+                          className={`inline-flex h-4.5 w-5 items-center justify-center rounded cursor-pointer ${
+                            annotationTextAlign === al.id
+                              ? 'bg-[var(--accent-color)] text-white'
+                              : 'text-slate-600 hover:bg-slate-100 dark:text-[#9ca3af] dark:hover:bg-[#2a2f3a]'
+                          }`}
+                        >
+                          <Icon className="h-3 w-3" />
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onChangeAnnotationBgColor(annotationBgColor ? '' : '#fef08a')}
+                    title={annotationBgColor ? 'Clear text box fill' : 'Add pale yellow text box fill'}
+                    aria-label="Toggle Text Box Background Fill"
+                    data-testid="toolbar-text-fill-toggle"
+                    className={`inline-flex h-6 items-center gap-1 rounded border px-1.5 text-[10px] font-medium cursor-pointer ${
+                      annotationBgColor
+                        ? 'border-[var(--accent-color)] bg-[var(--accent-soft)] text-[var(--accent-color)]'
+                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-[#363c4a] dark:bg-[#17191e] dark:text-[#d1d5db]'
+                    }`}
+                  >
+                    <span
+                      className="h-2.5 w-2.5 rounded-[2px] border border-slate-400/70"
+                      style={{ backgroundColor: annotationBgColor || 'transparent' }}
+                    />
+                    Fill
+                  </button>
+                </div>
+              )}
 
             {selectedAnnotationId && (
               <button

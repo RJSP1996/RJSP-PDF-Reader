@@ -2,10 +2,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import {
   AlertCircle,
+  ChevronsDown,
   Copy,
   EyeOff,
   FileText,
   Highlighter,
+  Pause,
+  Play,
   Plus,
   StickyNote,
   Strikethrough,
@@ -24,6 +27,7 @@ import {
   type RecentFileEntry,
   type SearchMatch,
   type SidebarTab,
+  type SystemFontOption,
   type ViewMode,
   type ZoomPreset,
 } from './types/pdf';
@@ -33,6 +37,8 @@ import {
   computeBoundingRect,
   computeFitScale,
   computeVisiblePageWindow,
+  exportAnnotationsToMarkdown,
+  formatDocumentTextExport,
   mergeLineRects,
   searchPagesText,
   stepZoom,
@@ -62,6 +68,12 @@ import {
   triggerBrowserDownload,
   type DesktopWindowState,
 } from './services/desktopBridge';
+import {
+  collectFontBytesForAnnotations,
+  detectInstalledFonts,
+  getCachedSystemFonts,
+  registerUploadedFontFile,
+} from './services/systemFontService';
 import { TitleBar } from './components/TitleBar';
 import { MainToolbar } from './components/MainToolbar';
 import { LeftSidebar } from './components/LeftSidebar';
@@ -71,6 +83,11 @@ import { WelcomeView } from './components/WelcomeView';
 import { SignatureModal } from './components/SignatureModal';
 import { PresentationView } from './components/PresentationView';
 import { ReadAloudBar } from './components/ReadAloudBar';
+import {
+  CommandPaletteModal,
+  type CommandPaletteAction,
+} from './components/CommandPaletteModal';
+import { ComparePdfModal } from './components/ComparePdfModal';
 import {
   ConfirmCloseModal,
   PageToolsModal,
@@ -115,6 +132,18 @@ export default function App() {
   const [showAnnotationBar, setShowAnnotationBar] = useState(false);
   const [showSearchBar, setShowSearchBar] = useState(false);
   const [showReadAloud, setShowReadAloud] = useState(false);
+  const [showAutoScroll, setShowAutoScroll] = useState(false);
+  const [autoScrollPlaying, setAutoScrollPlaying] = useState(true);
+  const [autoScrollSpeed, setAutoScrollSpeed] = useState<0.5 | 1 | 2 | 3>(1);
+  const [showReadingRuler, setShowReadingRuler] = useState(false);
+  const [rulerOverlay, setRulerOverlay] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    height: number;
+    y: number;
+  } | null>(null);
+  const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [isPresenting, setIsPresenting] = useState(false);
   const [isFullScreen, setIsFullScreen] = useState(false);
   const [windowState, setWindowState] = useState<DesktopWindowState>({
@@ -122,11 +151,18 @@ export default function App() {
     isFullScreen: false,
   });
 
-  // Annotation tool state
+  // Annotation tool & Computer Font state
   const [activeTool, setActiveTool] = useState<AnnotationTool>('select');
   const [annotationColor, setAnnotationColor] = useState('#facc15');
   const [annotationOpacity, setAnnotationOpacity] = useState(0.85);
   const [annotationStroke, setAnnotationStroke] = useState(2.5);
+  const [annotationFontFamily, setAnnotationFontFamily] = useState<string>('Helvetica');
+  const [annotationFontSize, setAnnotationFontSize] = useState<number>(12);
+  const [annotationFontBold, setAnnotationFontBold] = useState<boolean>(false);
+  const [annotationFontItalic, setAnnotationFontItalic] = useState<boolean>(false);
+  const [annotationTextAlign, setAnnotationTextAlign] = useState<'left' | 'center' | 'right'>('left');
+  const [annotationBgColor, setAnnotationBgColor] = useState<string>('');
+  const [systemFonts, setSystemFonts] = useState<SystemFontOption[]>(() => getCachedSystemFonts());
   const [selectedAnnotationId, setSelectedAnnotationId] = useState<string | null>(null);
 
   // Search state
@@ -138,8 +174,9 @@ export default function App() {
   // Modals & transient states
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showSignatureModal, setShowSignatureModal] = useState(false);
+  const [showCompareModal, setShowCompareModal] = useState(false);
   const [pageToolsInitialTab, setPageToolsInitialTab] = useState<
-    'organize' | 'merge' | 'split' | 'create' | 'watermark' | 'privacy' | null
+    'organize' | 'crop' | 'merge' | 'split' | 'create' | 'watermark' | 'privacy' | 'security' | null
   >(null);
   const [passwordPrompt, setPasswordPrompt] = useState<{
     fileName: string;
@@ -188,9 +225,12 @@ export default function App() {
     return () => clearTimeout(t);
   }, [toastMsg]);
 
-  // Load settings & subscribe to desktop window events
+  // Load settings, detect installed OS fonts silently, & subscribe to desktop window events
   useEffect(() => {
     loadPersistedSettings().then((loaded) => setSettings(loaded));
+    detectInstalledFonts({ interactive: false }).then((res) => {
+      if (res.fonts.length > 0) setSystemFonts(res.fonts);
+    });
     const unsubWin = desktopBridge.onWindowStateChange((state) => {
       setWindowState(state);
       setIsFullScreen(state.isFullScreen);
@@ -199,6 +239,32 @@ export default function App() {
       unsubWin();
     };
   }, []);
+
+  const handleDetectSystemFonts = useCallback(async () => {
+    const res = await detectInstalledFonts({ interactive: true });
+    setSystemFonts(res.fonts);
+    if (res.permissionDenied) {
+      showNotice('Local font access blocked in iframe — load any .ttf/.otf font file instead.');
+    } else if (res.detectedCount > 0) {
+      showNotice(`Detected ${res.detectedCount} installed computer fonts`);
+    } else {
+      showNotice(`Loaded ${res.fonts.length} standard fonts (load .ttf/.otf for custom fonts)`);
+    }
+  }, [showNotice]);
+
+  const handleUploadFontFile = useCallback(
+    async (file: File) => {
+      try {
+        const option = await registerUploadedFontFile(file);
+        setSystemFonts(getCachedSystemFonts());
+        setAnnotationFontFamily(option.family);
+        showNotice(`Loaded font "${option.family}" for editing & creation`);
+      } catch (err: any) {
+        showNotice(err?.message || 'Could not load font file.');
+      }
+    },
+    [showNotice]
+  );
 
   // Resolve Dark/Light theme + CSS accent variables
   const [systemPrefersDark, setSystemPrefersDark] = useState(() =>
@@ -553,11 +619,13 @@ export default function App() {
   const saveDocument = useCallback(
     async (tab: OpenDocumentTab, forceSaveAs: boolean) => {
       try {
+        const fontBytesMap = await collectFontBytesForAnnotations(tab.annotations);
         const savedBytes = await savePdfWithEdits(tab.bytes, {
           annotations: tab.annotations,
           bookmarks: tab.bookmarks,
           pageRotations: tab.pageRotations,
           formValues: tab.formValues,
+          fontBytesMap,
         });
         const res = await desktopBridge.savePdfDialog(
           tab.fileName,
@@ -832,6 +900,7 @@ export default function App() {
         color,
         opacity: 0.92,
         strokeWidth: 2,
+        fontFamily: annotationFontFamily,
         x: 0.34,
         y: 0.18,
         width: 0.28,
@@ -847,7 +916,76 @@ export default function App() {
       setSelectedAnnotationId(id);
       showNotice(`Placed ${label.toUpperCase()} stamp — drag or resize to adjust`);
     },
-    [activeDoc, commitAddAnnotation, showNotice]
+    [activeDoc, annotationFontFamily, commitAddAnnotation, showNotice]
+  );
+
+  const handleInsertImage = useCallback(
+    (dataUrl: string, aspectRatio: number) => {
+      if (!activeDoc) return;
+      const pageDim = activeDoc.pageDimensions[activeDoc.currentPage - 1] ?? {
+        width: 612,
+        height: 792,
+      };
+      const rot = activeDoc.pageRotations[activeDoc.currentPage] ?? 0;
+      const pw = rot % 180 !== 0 ? pageDim.height : pageDim.width;
+      const ph = rot % 180 !== 0 ? pageDim.width : pageDim.height;
+      const normW = 0.34;
+      const rawH = (normW * pw) / (Math.max(0.2, aspectRatio) * ph);
+      const normH = Math.min(0.65, Math.max(0.06, rawH));
+      const id = `img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const ann: PdfAnnotation = {
+        id,
+        pageNumber: activeDoc.currentPage,
+        type: 'image',
+        color: '#111827',
+        opacity: annotationOpacity,
+        strokeWidth: 1,
+        x: Math.max(0.05, (1 - normW) / 2),
+        y: Math.max(0.05, (1 - normH) / 2),
+        width: normW,
+        height: normH,
+        imageDataUrl: dataUrl,
+        text: 'Inserted image',
+        author: 'RJSP User',
+        createdAt: new Date().toISOString(),
+      };
+      commitAddAnnotation(ann);
+      setActiveTool('select');
+      setShowAnnotationBar(true);
+      setSelectedAnnotationId(id);
+      showNotice(`Placed image on page ${activeDoc.currentPage} — drag or resize corners`);
+    },
+    [activeDoc, annotationOpacity, commitAddAnnotation, showNotice]
+  );
+
+  const handleImportAnnotations = useCallback(
+    (imported: PdfAnnotation[]) => {
+      if (!activeDoc || imported.length === 0) return;
+      const curHistory = historyMapRef.current.get(activeDoc.id) ?? createEmptyHistory();
+      historyMapRef.current.set(activeDoc.id, pushHistorySnapshot(curHistory, activeDoc.annotations));
+      bumpHistory();
+
+      const existingIds = new Set(activeDoc.annotations.map((a) => a.id));
+      const deduped = imported.map((item, idx) => {
+        let nextId = item.id;
+        if (existingIds.has(nextId)) {
+          nextId = `${item.id}-imp-${Date.now()}-${idx}`;
+        }
+        existingIds.add(nextId);
+        return { ...item, id: nextId };
+      });
+
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.id === activeDoc.id
+            ? { ...t, dirty: true, annotations: [...t.annotations, ...deduped] }
+            : t
+        )
+      );
+      setShowAnnotationBar(true);
+      showNotice(`Imported ${deduped.length} annotation${deduped.length === 1 ? '' : 's'} from JSON`);
+    },
+    [activeDoc, bumpHistory, showNotice]
   );
 
   const handleChangeFormValue = useCallback(
@@ -904,7 +1042,10 @@ export default function App() {
 
       if (e.ctrlKey || e.metaKey) {
         const k = e.key.toLowerCase();
-        if (k === 'o') {
+        if (k === 'k') {
+          e.preventDefault();
+          setShowCommandPalette((s) => !s);
+        } else if (k === 'o') {
           e.preventDefault();
           handleTriggerOpenFile();
         } else if (k === 'z' && !isTyping && activeDoc) {
@@ -1238,7 +1379,64 @@ export default function App() {
     );
   };
 
+  // Auto-Scroll reading mode animation loop
+  useEffect(() => {
+    if (!showAutoScroll || !autoScrollPlaying || !activeDoc || activeDoc.error || isPresenting) {
+      return;
+    }
+    let rafId = 0;
+    let lastTs = performance.now();
+    let carry = 0;
+
+    const tick = (now: number) => {
+      const dt = Math.min(0.1, (now - lastTs) / 1000);
+      lastTs = now;
+      const el = viewportRef.current;
+      if (el) {
+        const pxPerSec = autoScrollSpeed * 42;
+        carry += pxPerSec * dt;
+        const step = Math.floor(carry);
+        if (step >= 1) {
+          carry -= step;
+          const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+          if (el.scrollTop >= maxScroll - 1) {
+            setAutoScrollPlaying(false);
+            return;
+          }
+          el.scrollTop = Math.min(maxScroll, el.scrollTop + step);
+        }
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [showAutoScroll, autoScrollPlaying, autoScrollSpeed, activeDoc?.id, activeDoc?.error, isPresenting]);
+
   const activeProxy = activeDoc ? proxyMapRef.current.get(activeDoc.id) ?? null : null;
+
+  const handleExportDocumentText = useCallback(
+    async (format: 'txt' | 'md') => {
+      if (!activeDoc) return;
+      try {
+        let pages = searchTextMapRef.current.get(activeDoc.id) || [];
+        if (activeProxy && pages.length < activeDoc.pageCount) {
+          pages = await extractRemainingSearchText(activeProxy, pages);
+          searchTextMapRef.current.set(activeDoc.id, pages);
+        }
+        const content = formatDocumentTextExport(activeDoc.fileName, pages, format);
+        const base = activeDoc.fileName.replace(/\.pdf$/i, '');
+        const outName = `${base}_text.${format}`;
+        const mime = format === 'md' ? 'text/markdown;charset=utf-8' : 'text/plain;charset=utf-8';
+        triggerBrowserDownload(new Blob([content], { type: mime }), outName);
+        showNotice(`Exported ${outName}`);
+      } catch (err: any) {
+        showNotice(err?.message || 'Failed to export document text.');
+      }
+    },
+    [activeDoc, activeProxy, showNotice]
+  );
+
   const activeHistory = activeDoc
     ? historyMapRef.current.get(activeDoc.id) ?? createEmptyHistory()
     : createEmptyHistory();
@@ -1260,6 +1458,263 @@ export default function App() {
 
   const focusedSearchPage =
     searchMatches.length > 0 ? searchMatches[searchMatchIdx]?.pageNumber ?? null : null;
+
+  const commandPaletteActions: CommandPaletteAction[] = useMemo(
+    () => [
+      {
+        id: 'open-pdf',
+        label: 'Open PDF File',
+        category: 'File',
+        shortcut: 'Ctrl+O',
+        keywords: 'browse load document',
+        run: handleTriggerOpenFile,
+      },
+      {
+        id: 'create-pdf',
+        label: 'Create Blank or Image PDF',
+        category: 'File',
+        keywords: 'new pdf builder',
+        run: () => setPageToolsInitialTab('create'),
+      },
+      {
+        id: 'save-pdf',
+        label: 'Save PDF',
+        category: 'File',
+        shortcut: 'Ctrl+S',
+        disabled: !activeDoc || Boolean(activeDoc.error),
+        run: () => activeDoc && saveDocument(activeDoc, false),
+      },
+      {
+        id: 'save-pdf-as',
+        label: 'Save PDF As...',
+        category: 'File',
+        shortcut: 'Ctrl+Shift+S',
+        disabled: !activeDoc || Boolean(activeDoc.error),
+        run: () => activeDoc && saveDocument(activeDoc, true),
+      },
+      {
+        id: 'print-pdf',
+        label: 'Print Document',
+        category: 'File',
+        shortcut: 'Ctrl+P',
+        disabled: !activeDoc || Boolean(activeDoc.error),
+        run: () => desktopBridge.printCurrentView(),
+      },
+      {
+        id: 'toggle-annotate',
+        label: showAnnotationBar ? 'Hide Annotation Bar' : 'Show Annotation Bar',
+        category: 'Annotate',
+        keywords: 'markup highlight stamp sign redact image',
+        disabled: !activeDoc || Boolean(activeDoc.error),
+        run: () => setShowAnnotationBar((s) => !s),
+      },
+      {
+        id: 'toggle-hand',
+        label: activeTool === 'hand' ? 'Switch to Select Tool' : 'Enable Hand Pan Tool',
+        category: 'View',
+        shortcut: 'Space',
+        disabled: !activeDoc || Boolean(activeDoc.error),
+        run: () => setActiveTool((t) => (t === 'hand' ? 'select' : 'hand')),
+      },
+      {
+        id: 'toggle-reading-ruler',
+        label: showReadingRuler ? 'Disable Reading Focus Ruler' : 'Enable Reading Focus Ruler',
+        category: 'View',
+        keywords: 'guide line highlight band dyslexic focus',
+        disabled: !activeDoc || Boolean(activeDoc.error),
+        run: () =>
+          setShowReadingRuler((s) => {
+            if (s) setRulerOverlay(null);
+            return !s;
+          }),
+      },
+      {
+        id: 'cycle-page-filter',
+        label: 'Cycle Page Color Filter (Normal / Night Invert / Sepia)',
+        category: 'View',
+        keywords: 'dark mode invert sepia contrast',
+        disabled: !activeDoc || Boolean(activeDoc.error),
+        run: cyclePageFilter,
+      },
+      {
+        id: 'toggle-search',
+        label: 'Find Text in Document',
+        category: 'Navigate',
+        shortcut: 'Ctrl+F',
+        disabled: !activeDoc || Boolean(activeDoc.error),
+        run: () => setShowSearchBar(true),
+      },
+      {
+        id: 'toggle-read-aloud',
+        label: showReadAloud ? 'Hide Read Aloud' : 'Read Current Page Aloud',
+        category: 'Read',
+        keywords: 'tts speech voice',
+        disabled: !activeDoc || Boolean(activeDoc.error),
+        run: () => setShowReadAloud((s) => !s),
+      },
+      {
+        id: 'toggle-auto-scroll',
+        label: showAutoScroll ? 'Close Auto-Scroll Mode' : 'Start Auto-Scroll Reading Mode',
+        category: 'Read',
+        keywords: 'scroll teleprompter handsfree speed',
+        disabled: !activeDoc || Boolean(activeDoc.error),
+        run: () => {
+          setShowAutoScroll((s) => !s);
+          setAutoScrollPlaying(true);
+        },
+      },
+      {
+        id: 'detect-computer-fonts',
+        label: 'Detect Installed Computer Fonts',
+        category: 'Annotate',
+        keywords: 'fonts system ttf otf typography',
+        run: handleDetectSystemFonts,
+      },
+      {
+        id: 'presentation',
+        label: 'Start Presentation Slideshow',
+        category: 'View',
+        shortcut: 'F5',
+        disabled: !activeDoc || Boolean(activeDoc.error),
+        run: () => setIsPresenting(true),
+      },
+      {
+        id: 'organize-pages',
+        label: 'Organize, Duplicate & Insert Blank Pages',
+        category: 'Toolkit',
+        keywords: 'reorder blank duplicate rotate compress',
+        run: () => setPageToolsInitialTab(activeDoc ? 'organize' : 'merge'),
+      },
+      {
+        id: 'crop-pages',
+        label: 'Crop PDF Pages',
+        category: 'Toolkit',
+        keywords: 'trim margins cropbox resize',
+        disabled: !activeDoc || Boolean(activeDoc.error),
+        run: () => setPageToolsInitialTab('crop'),
+      },
+      {
+        id: 'watermark-pages',
+        label: 'Watermark, Header, Footer & Page Numbers',
+        category: 'Toolkit',
+        disabled: !activeDoc || Boolean(activeDoc.error),
+        run: () => setPageToolsInitialTab('watermark'),
+      },
+      {
+        id: 'compare-pdfs',
+        label: 'Compare Two PDFs Side by Side',
+        category: 'Toolkit',
+        keywords: 'diff compare side-by-side sync scroll',
+        run: () => setShowCompareModal(true),
+      },
+      {
+        id: 'sanitize-redact',
+        label: 'Sanitize, Flatten & Redact PDF',
+        category: 'Privacy',
+        keywords: 'metadata scrub flatten redact attachments',
+        disabled: !activeDoc || Boolean(activeDoc.error),
+        run: () => setPageToolsInitialTab('privacy'),
+      },
+      {
+        id: 'protect-pdf',
+        label: 'Password Protect & Encrypt PDF',
+        category: 'Privacy',
+        keywords: 'password encrypt lock permissions security rc4',
+        disabled: !activeDoc || Boolean(activeDoc.error),
+        run: () => setPageToolsInitialTab('security'),
+      },
+      {
+        id: 'export-doc-txt',
+        label: 'Export Full Document Text (.txt)',
+        category: 'File',
+        keywords: 'plain text extract dump',
+        disabled: !activeDoc || Boolean(activeDoc.error),
+        run: () => handleExportDocumentText('txt'),
+      },
+      {
+        id: 'export-doc-md',
+        label: 'Export Full Document Markdown (.md)',
+        category: 'File',
+        keywords: 'markdown extract dump',
+        disabled: !activeDoc || Boolean(activeDoc.error),
+        run: () => handleExportDocumentText('md'),
+      },
+      {
+        id: 'toggle-inspector',
+        label: showRightPanel ? 'Hide Document Inspector' : 'Open Document Inspector',
+        category: 'View',
+        keywords: 'annotations json markdown metadata export import',
+        disabled: !activeDoc || Boolean(activeDoc.error),
+        run: () => setShowRightPanel((s) => !s),
+      },
+      {
+        id: 'export-annotations-json',
+        label: 'Export Annotations Backup (JSON)',
+        category: 'Annotate',
+        disabled: !activeDoc || activeDoc.annotations.length === 0,
+        run: () => {
+          if (!activeDoc) return;
+          const base = activeDoc.fileName.replace(/\.pdf$/i, '');
+          const payload = {
+            app: 'RJSP PDF Reader',
+            version: desktopBridge.appVersion,
+            fileName: activeDoc.fileName,
+            pageCount: activeDoc.pageCount,
+            exportedAt: new Date().toISOString(),
+            annotations: activeDoc.annotations,
+          };
+          triggerBrowserDownload(
+            new Blob([JSON.stringify(payload, null, 2)], {
+              type: 'application/json;charset=utf-8',
+            }),
+            `${base}_annotations.json`
+          );
+          showNotice('Exported annotations JSON backup');
+        },
+      },
+      {
+        id: 'export-annotations-md',
+        label: 'Export Annotations Summary (Markdown)',
+        category: 'Annotate',
+        disabled: !activeDoc || activeDoc.annotations.length === 0,
+        run: () => {
+          if (!activeDoc) return;
+          const md = exportAnnotationsToMarkdown(
+            activeDoc.fileName,
+            activeDoc.pageCount,
+            activeDoc.annotations
+          );
+          const base = activeDoc.fileName.replace(/\.pdf$/i, '');
+          triggerBrowserDownload(
+            new Blob([md], { type: 'text/markdown;charset=utf-8' }),
+            `${base}_annotations.md`
+          );
+          showNotice('Exported annotations Markdown summary');
+        },
+      },
+      {
+        id: 'open-settings',
+        label: 'Reader Settings & Shortcuts',
+        category: 'Settings',
+        run: () => setShowSettingsModal(true),
+      },
+    ],
+    [
+      activeDoc,
+      activeTool,
+      showAnnotationBar,
+      showReadingRuler,
+      showReadAloud,
+      showAutoScroll,
+      showRightPanel,
+      handleTriggerOpenFile,
+      handleDetectSystemFonts,
+      handleExportDocumentText,
+      saveDocument,
+      cyclePageFilter,
+      showNotice,
+    ]
+  );
 
   return (
     <div
@@ -1368,6 +1823,8 @@ export default function App() {
         showAnnotationBar={showAnnotationBar}
         showSearchBar={showSearchBar}
         showReadAloud={showReadAloud}
+        showAutoScroll={showAutoScroll}
+        showReadingRuler={showReadingRuler}
         isFullScreen={isFullScreen}
         pageFilter={settings.pageFilter}
         canUndo={activeHistory.past.length > 0}
@@ -1376,6 +1833,13 @@ export default function App() {
         annotationColor={annotationColor}
         annotationOpacity={annotationOpacity}
         annotationStroke={annotationStroke}
+        annotationFontFamily={annotationFontFamily}
+        annotationFontSize={annotationFontSize}
+        annotationFontBold={annotationFontBold}
+        annotationFontItalic={annotationFontItalic}
+        annotationTextAlign={annotationTextAlign}
+        annotationBgColor={annotationBgColor}
+        systemFonts={systemFonts}
         selectedAnnotationId={selectedAnnotationId}
         searchQuery={searchQuery}
         searchCaseSensitive={searchCaseSensitive}
@@ -1420,6 +1884,21 @@ export default function App() {
         onToggleAnnotationBar={() => setShowAnnotationBar((s) => !s)}
         onToggleSearchBar={() => setShowSearchBar((s) => !s)}
         onToggleReadAloud={() => setShowReadAloud((s) => !s)}
+        onToggleAutoScroll={() => {
+          setShowAutoScroll((s) => {
+            const next = !s;
+            if (next) setAutoScrollPlaying(true);
+            return next;
+          });
+        }}
+        onToggleReadingRuler={() =>
+          setShowReadingRuler((s) => {
+            if (s) setRulerOverlay(null);
+            return !s;
+          })
+        }
+        onOpenCommandPalette={() => setShowCommandPalette(true)}
+        onOpenCompare={() => setShowCompareModal(true)}
         onStartPresentation={() => activeDoc && !activeDoc.error && setIsPresenting(true)}
         onToggleFullScreen={() => {
           const next = !isFullScreen;
@@ -1429,11 +1908,52 @@ export default function App() {
         onUndo={handleUndo}
         onRedo={handleRedo}
         onOpenSignatureModal={() => setShowSignatureModal(true)}
+        onInsertImage={handleInsertImage}
         onInsertStamp={handleInsertStamp}
         onSelectTool={setActiveTool}
         onChangeAnnotationColor={setAnnotationColor}
         onChangeAnnotationOpacity={setAnnotationOpacity}
         onChangeAnnotationStroke={setAnnotationStroke}
+        onChangeAnnotationFontFamily={setAnnotationFontFamily}
+        onChangeAnnotationFontSize={(size) => {
+          setAnnotationFontSize(size);
+          if (selectedAnnotationId) {
+            const sel = activeDoc?.annotations.find((a) => a.id === selectedAnnotationId);
+            if (sel?.type === 'text') commitUpdateAnnotation(sel.id, { fontSize: size }, true);
+          }
+        }}
+        onChangeAnnotationFontBold={(bold) => {
+          setAnnotationFontBold(bold);
+          if (selectedAnnotationId) {
+            const sel = activeDoc?.annotations.find((a) => a.id === selectedAnnotationId);
+            if (sel?.type === 'text') commitUpdateAnnotation(sel.id, { fontBold: bold }, true);
+          }
+        }}
+        onChangeAnnotationFontItalic={(italic) => {
+          setAnnotationFontItalic(italic);
+          if (selectedAnnotationId) {
+            const sel = activeDoc?.annotations.find((a) => a.id === selectedAnnotationId);
+            if (sel?.type === 'text') commitUpdateAnnotation(sel.id, { fontItalic: italic }, true);
+          }
+        }}
+        onChangeAnnotationTextAlign={(align) => {
+          setAnnotationTextAlign(align);
+          if (selectedAnnotationId) {
+            const sel = activeDoc?.annotations.find((a) => a.id === selectedAnnotationId);
+            if (sel?.type === 'text') commitUpdateAnnotation(sel.id, { textAlign: align }, true);
+          }
+        }}
+        onChangeAnnotationBgColor={(bg) => {
+          setAnnotationBgColor(bg);
+          if (selectedAnnotationId) {
+            const sel = activeDoc?.annotations.find((a) => a.id === selectedAnnotationId);
+            if (sel?.type === 'text') {
+              commitUpdateAnnotation(sel.id, { backgroundColor: bg }, true);
+            }
+          }
+        }}
+        onDetectSystemFonts={handleDetectSystemFonts}
+        onUploadFontFile={handleUploadFontFile}
         onDeleteSelectedAnnotation={() =>
           selectedAnnotationId && commitDeleteAnnotation(selectedAnnotationId)
         }
@@ -1456,6 +1976,57 @@ export default function App() {
           onAdvancePage={goToPage}
           onClose={() => setShowReadAloud(false)}
         />
+      )}
+
+      {showAutoScroll && activeDoc && !activeDoc.error && (
+        <div
+          className="no-print flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-100 px-3 py-1.5 text-xs dark:border-[#2d323d] dark:bg-[#191c22]"
+          data-testid="auto-scroll-bar"
+        >
+          <div className="flex items-center gap-2">
+            <ChevronsDown className="h-3.5 w-3.5 text-[var(--accent-color)]" />
+            <span className="font-semibold text-slate-800 dark:text-[#eef0f3]">Auto-Scroll</span>
+            <button
+              type="button"
+              onClick={() => setAutoScrollPlaying((p) => !p)}
+              className="inline-flex h-6 items-center gap-1 rounded bg-[var(--accent-color)] px-2.5 text-[11px] font-semibold text-white cursor-pointer"
+            >
+              {autoScrollPlaying ? (
+                <>
+                  <Pause className="h-3 w-3" /> Pause
+                </>
+              ) : (
+                <>
+                  <Play className="h-3 w-3" /> Resume
+                </>
+              )}
+            </button>
+            <div className="flex items-center gap-1">
+              {([0.5, 1, 2, 3] as const).map((spd) => (
+                <button
+                  key={spd}
+                  type="button"
+                  onClick={() => setAutoScrollSpeed(spd)}
+                  className={`h-6 rounded px-2 font-mono-tabular text-[11px] cursor-pointer ${
+                    autoScrollSpeed === spd
+                      ? 'bg-[var(--accent-soft)] font-semibold text-[var(--accent-color)] ring-1 ring-[var(--accent-color)]/40'
+                      : 'text-slate-600 hover:bg-slate-200 dark:text-[#9ca3af] dark:hover:bg-[#2a2f3a]'
+                  }`}
+                >
+                  {spd}x
+                </button>
+              ))}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowAutoScroll(false)}
+            aria-label="Close Auto-Scroll"
+            className="rounded p-1 text-slate-500 hover:bg-slate-200 dark:text-[#9ca3af] dark:hover:bg-[#2a2f3a] cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
       )}
 
       {/* Main Split Workspace */}
@@ -1558,6 +2129,21 @@ export default function App() {
             ref={viewportRef}
             onScroll={handleViewportScroll}
             onWheel={handleWheel}
+            onPointerMove={(e) => {
+              if (!showReadingRuler || !viewportRef.current) return;
+              const rect = viewportRef.current.getBoundingClientRect();
+              const clampedY = Math.max(rect.top, Math.min(rect.bottom, e.clientY));
+              setRulerOverlay({
+                top: rect.top,
+                left: rect.left,
+                width: rect.width,
+                height: rect.height,
+                y: clampedY,
+              });
+            }}
+            onPointerLeave={() => {
+              if (showReadingRuler) setRulerOverlay(null);
+            }}
             onPointerDown={(e) => {
               const shouldPan =
                 e.button === 1 || ((activeTool === 'hand' || spacePanning) && e.button === 0);
@@ -1581,6 +2167,37 @@ export default function App() {
                 : ''
             }`}
           >
+            {/* Reading Focus Ruler Overlay */}
+            {showReadingRuler && rulerOverlay && (
+              <div
+                className="no-print pointer-events-none fixed z-30 overflow-hidden"
+                data-testid="reading-focus-ruler"
+                style={{
+                  top: rulerOverlay.top,
+                  left: rulerOverlay.left,
+                  width: rulerOverlay.width,
+                  height: rulerOverlay.height,
+                }}
+              >
+                <div
+                  className="absolute inset-x-0 top-0 bg-slate-950/20 dark:bg-black/35"
+                  style={{ height: Math.max(0, rulerOverlay.y - rulerOverlay.top - 18) }}
+                />
+                <div
+                  className="absolute inset-x-0 border-y border-[var(--accent-color)]/70 bg-[var(--accent-color)]/10"
+                  style={{
+                    top: Math.max(0, rulerOverlay.y - rulerOverlay.top - 18),
+                    height: 36,
+                  }}
+                />
+                <div
+                  className="absolute inset-x-0 bottom-0 bg-slate-950/20 dark:bg-black/35"
+                  style={{
+                    top: Math.min(rulerOverlay.height, rulerOverlay.y - rulerOverlay.top + 18),
+                  }}
+                />
+              </div>
+            )}
             {/* Copy + Quick Markup Selected Text Floating Bar */}
             {selectionFloatingText && (
               <div
@@ -1682,6 +2299,12 @@ export default function App() {
                           annotationColor={annotationColor}
                           annotationOpacity={annotationOpacity}
                           annotationStroke={annotationStroke}
+                          annotationFontFamily={annotationFontFamily}
+                          annotationFontSize={annotationFontSize}
+                          annotationFontBold={annotationFontBold}
+                          annotationFontItalic={annotationFontItalic}
+                          annotationTextAlign={annotationTextAlign}
+                          annotationBgColor={annotationBgColor}
                           annotations={activeDoc.annotations.filter(
                             (a) => a.pageNumber === pageNum
                           )}
@@ -1698,6 +2321,7 @@ export default function App() {
                           onAddAnnotation={commitAddAnnotation}
                           onUpdateAnnotation={commitUpdateAnnotation}
                           onDeleteAnnotation={commitDeleteAnnotation}
+                          onNavigatePage={goToPage}
                         />
                       );
                     })}
@@ -1712,12 +2336,15 @@ export default function App() {
           <RightInspector
             doc={activeDoc}
             selectedAnnotationId={selectedAnnotationId}
+            systemFonts={systemFonts}
+            onDetectSystemFonts={handleDetectSystemFonts}
             onSelectAnnotation={(ann) => {
               setSelectedAnnotationId(ann.id);
               goToPage(ann.pageNumber);
             }}
             onUpdateAnnotation={(annId, patch) => commitUpdateAnnotation(annId, patch, true)}
             onDeleteAnnotation={commitDeleteAnnotation}
+            onImportAnnotations={handleImportAnnotations}
             onExportPageImage={async (format) => {
               if (!activeProxy) return;
               try {
@@ -1736,6 +2363,7 @@ export default function App() {
                 showNotice(err?.message || 'Image export failed.');
               }
             }}
+            onExportDocumentText={handleExportDocumentText}
             onOpenPageTools={() => setPageToolsInitialTab('organize')}
           />
         )}
@@ -1792,6 +2420,9 @@ export default function App() {
           activeDoc={activeDoc}
           proxy={activeProxy}
           initialTab={pageToolsInitialTab}
+          systemFonts={systemFonts}
+          onDetectSystemFonts={handleDetectSystemFonts}
+          onUploadFontFile={handleUploadFontFile}
           onClose={() => setPageToolsInitialTab(null)}
           onReplaceActiveDocBytes={async (newBytes, newFileName) => {
             if (!activeDoc) return;
@@ -1852,8 +2483,29 @@ export default function App() {
 
       {showSignatureModal && (
         <SignatureModal
+          systemFonts={systemFonts}
+          onDetectFonts={handleDetectSystemFonts}
           onInsert={handleInsertSignature}
           onClose={() => setShowSignatureModal(false)}
+        />
+      )}
+
+      {showCommandPalette && (
+        <CommandPaletteModal
+          actions={commandPaletteActions}
+          pageCount={activeDoc && !activeDoc.error ? activeDoc.pageCount : null}
+          onJumpToPage={goToPage}
+          onClose={() => setShowCommandPalette(false)}
+        />
+      )}
+
+      {showCompareModal && (
+        <ComparePdfModal
+          activeDoc={activeDoc}
+          openTabs={tabs}
+          getTabProxy={(id) => proxyMapRef.current.get(id) ?? null}
+          getTabPagesText={(id) => searchTextMapRef.current.get(id) ?? []}
+          onClose={() => setShowCompareModal(false)}
         />
       )}
 

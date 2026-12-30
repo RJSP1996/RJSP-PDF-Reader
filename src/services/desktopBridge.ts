@@ -1,4 +1,9 @@
-import { DEFAULT_SETTINGS, type ReaderSettings, type RecentFileEntry } from '../types/pdf';
+import {
+  DEFAULT_SETTINGS,
+  type ReaderSettings,
+  type RecentFileEntry,
+  type SystemFontOption,
+} from '../types/pdf';
 
 export interface DesktopWindowState {
   isMaximized: boolean;
@@ -26,6 +31,8 @@ export interface DesktopBridgeApi {
   registerContextMenu: (enabled: boolean) => Promise<boolean>;
   loadSessionTabs: () => Promise<RestoredSessionPayload | null>;
   saveSessionTabs: (tabs: Array<{ filePath?: string; currentPage: number }>, activeFilePath?: string | null) => Promise<void>;
+  listSystemFonts: () => Promise<SystemFontOption[]>;
+  readSystemFont: (filePath: string) => Promise<Uint8Array | null>;
 }
 
 export interface RestoredSessionPayload {
@@ -66,6 +73,8 @@ declare global {
         tabs: Array<{ filePath: string; currentPage: number }>;
         activeFilePath: string | null;
       }) => Promise<void>;
+      listSystemFonts?: () => Promise<SystemFontOption[]>;
+      readSystemFont?: (filePath: string) => Promise<Uint8Array | number[] | null>;
     };
   }
 }
@@ -165,7 +174,7 @@ export const desktopBridge: DesktopBridgeApi = {
     return isDesktopRuntime();
   },
   get appVersion() {
-    return (typeof window !== 'undefined' && window.rjspDesktop?.appVersion) || '1.3.0';
+    return (typeof window !== 'undefined' && window.rjspDesktop?.appVersion) || '1.6.0';
   },
   get platform() {
     return (typeof window !== 'undefined' && window.rjspDesktop?.platform) || 'web-preview';
@@ -259,5 +268,19 @@ export const desktopBridge: DesktopBridgeApi = {
         .map((t) => ({ filePath: t.filePath, currentPage: t.currentPage }));
       await window.rjspDesktop.saveSessionTabs({ tabs: nativeTabs, activeFilePath });
     }
+  },
+  async listSystemFonts() {
+    if (isDesktopRuntime() && window.rjspDesktop?.listSystemFonts) {
+      return window.rjspDesktop.listSystemFonts();
+    }
+    return [];
+  },
+  async readSystemFont(filePath: string) {
+    if (isDesktopRuntime() && window.rjspDesktop?.readSystemFont) {
+      const res = await window.rjspDesktop.readSystemFont(filePath);
+      if (!res) return null;
+      return res instanceof Uint8Array ? res : new Uint8Array(res);
+    }
+    return null;
   },
 };

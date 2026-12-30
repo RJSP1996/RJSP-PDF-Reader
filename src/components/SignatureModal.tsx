@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Eraser, ImagePlus, PenTool, Trash2, Type, X } from 'lucide-react';
+import { Eraser, ImagePlus, PenTool, RefreshCw, Trash2, Type, X } from 'lucide-react';
+import type { SystemFontOption } from '../types/pdf';
 
 const SAVED_SIGS_KEY = 'rjsp_saved_signatures_v1';
 
@@ -11,6 +12,8 @@ interface SavedSignature {
 }
 
 interface SignatureModalProps {
+  systemFonts?: SystemFontOption[];
+  onDetectFonts?: () => void;
   onInsert: (dataUrl: string) => void;
   onClose: () => void;
 }
@@ -40,11 +43,17 @@ const INK_COLORS = [
   { id: 'crimson', label: 'Crimson Ink', value: '#991b1b' },
 ];
 
-export const SignatureModal: React.FC<SignatureModalProps> = ({ onInsert, onClose }) => {
+export const SignatureModal: React.FC<SignatureModalProps> = ({
+  systemFonts = [],
+  onDetectFonts,
+  onInsert,
+  onClose,
+}) => {
   const [mode, setMode] = useState<'draw' | 'type' | 'image'>('draw');
   const [inkColor, setInkColor] = useState('#111827');
   const [typedName, setTypedName] = useState('Rodney Jan S. Parian');
   const [typedStyle, setTypedStyle] = useState<'serif-italic' | 'script' | 'clean'>('serif-italic');
+  const [typedCustomFont, setTypedCustomFont] = useState<string>('');
   const [uploadedUrl, setUploadedUrl] = useState<string | null>(null);
   const [hasDrawn, setHasDrawn] = useState(false);
   const [saveForReuse, setSaveForReuse] = useState(true);
@@ -162,12 +171,13 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({ onInsert, onClos
     ctx.fillStyle = inkColor;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    const fontFamily =
-      typedStyle === 'serif-italic'
-        ? 'italic 50px Georgia, "Times New Roman", serif'
-        : typedStyle === 'script'
-        ? 'italic 52px "Segoe Script", "Brush Script MT", Georgia, cursive'
-        : '600 40px "Plus Jakarta Sans", "Segoe UI", sans-serif';
+    const fontFamily = typedCustomFont
+      ? `${typedStyle === 'clean' ? '600' : 'italic'} 46px "${typedCustomFont}", serif`
+      : typedStyle === 'serif-italic'
+      ? 'italic 50px Georgia, "Times New Roman", serif'
+      : typedStyle === 'script'
+      ? 'italic 52px "Segoe Script", "Brush Script MT", Georgia, cursive'
+      : '600 40px "Plus Jakarta Sans", "Segoe UI", sans-serif';
     ctx.font = fontFamily;
     ctx.fillText(clean, canvas.width / 2, canvas.height / 2 + 2, 440);
     return canvas.toDataURL('image/png');
@@ -346,7 +356,7 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({ onInsert, onClos
                 placeholder="Type your full name"
                 className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 focus:border-[var(--accent-color)] focus:outline-none dark:border-[#39404e] dark:bg-[#17191e] dark:text-[#f1f3f6]"
               />
-              <div className="flex gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {(
                   [
                     { id: 'serif-italic', label: 'Classic Italic' },
@@ -367,17 +377,45 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({ onInsert, onClos
                     {st.label}
                   </button>
                 ))}
+                {systemFonts.length > 0 && (
+                  <div className="ml-auto flex items-center gap-1">
+                    <select
+                      value={typedCustomFont}
+                      onChange={(e) => setTypedCustomFont(e.target.value)}
+                      aria-label="Signature Computer Font"
+                      className="h-7 max-w-[160px] rounded-md border border-slate-300 bg-white px-2 text-[11px] text-slate-700 dark:border-[#39404e] dark:bg-[#17191e] dark:text-[#e5e7eb]"
+                    >
+                      <option value="">Preset Style Font</option>
+                      {systemFonts.map((f) => (
+                        <option key={f.family} value={f.family}>
+                          {f.family}
+                        </option>
+                      ))}
+                    </select>
+                    {onDetectFonts && (
+                      <button
+                        type="button"
+                        onClick={onDetectFonts}
+                        title="Detect installed computer fonts"
+                        className="rounded border border-slate-300 p-1.5 text-slate-600 hover:bg-slate-100 dark:border-[#39404e] dark:text-[#9ca3af] dark:hover:bg-[#2a2f3a] cursor-pointer"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
               <div className="flex h-32 items-center justify-center rounded-lg border border-slate-300 bg-white px-4">
                 <span
                   style={{
                     color: inkColor,
-                    fontFamily:
-                      typedStyle === 'serif-italic'
-                        ? 'Georgia, "Times New Roman", serif'
-                        : typedStyle === 'script'
-                        ? '"Segoe Script", "Brush Script MT", Georgia, cursive'
-                        : '"Plus Jakarta Sans", "Segoe UI", sans-serif',
+                    fontFamily: typedCustomFont
+                      ? `"${typedCustomFont}", serif`
+                      : typedStyle === 'serif-italic'
+                      ? 'Georgia, "Times New Roman", serif'
+                      : typedStyle === 'script'
+                      ? '"Segoe Script", "Brush Script MT", Georgia, cursive'
+                      : '"Plus Jakarta Sans", "Segoe UI", sans-serif',
                     fontStyle: typedStyle === 'clean' ? 'normal' : 'italic',
                     fontWeight: typedStyle === 'clean' ? 600 : 400,
                   }}

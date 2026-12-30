@@ -4,14 +4,19 @@ import {
   buildPageRows,
   clampWindowBounds,
   clampZoom,
+  compareDocumentPages,
   computeBoundingRect,
   computeFitScale,
   computeVisiblePageWindow,
   exportAnnotationsToMarkdown,
+  formatCompareReportMarkdown,
+  formatDocumentTextExport,
   formatFileSize,
   hexToRgbNorm,
   mergeLineRects,
+  parseImportedAnnotationsJson,
   parsePageRange,
+  sanitizeSafeExternalUrl,
   searchPagesText,
   stepZoom,
 } from './pdfUtils';
@@ -146,3 +151,140 @@ test('exportAnnotationsToMarkdown formats grouped page annotations cleanly', () 
   assert.ok(md.includes('## Page 3'));
   assert.ok(md.includes('**[STAMP: APPROVED (Dec 30, 2026)]**'));
 });
+
+test('parseImportedAnnotationsJson validates, clamps coordinates/pages, and rejects malformed payloads', () => {
+  const payload = JSON.stringify({
+    app: 'RJSP PDF Reader',
+    annotations: [
+      {
+        id: 'imp-1',
+        pageNumber: 99,
+        type: 'highlight',
+        color: '#facc15',
+        opacity: 1.5,
+        strokeWidth: 2,
+        x: -0.2,
+        y: 0.4,
+        width: 0.3,
+        height: 0.05,
+        text: 'Clamped highlight',
+      },
+      {
+        id: 'bad-type',
+        pageNumber: 1,
+        type: 'unknown-type',
+        x: 0.1,
+        y: 0.1,
+        width: 0.1,
+        height: 0.1,
+      },
+    ],
+  });
+
+  const parsed = parseImportedAnnotationsJson(payload, 5);
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].pageNumber, 5);
+  assert.equal(parsed[0].x, 0);
+  assert.equal(parsed[0].opacity, 1);
+  assert.equal(parsed[0].text, 'Clamped highlight');
+
+  assert.throws(() => parseImportedAnnotationsJson('{not json', 5));
+  assert.throws(() => parseImportedAnnotationsJson('{"foo":"bar"}', 5));
+});
+
+test('sanitizeSafeExternalUrl allows only http, https, and mailto protocols', () => {
+  assert.equal(sanitizeSafeExternalUrl('https://example.com/docs?q=1'), 'https://example.com/docs?q=1');
+  assert.equal(sanitizeSafeExternalUrl('http://localhost:3000'), 'http://localhost:3000/');
+  assert.equal(sanitizeSafeExternalUrl('mailto:user@example.com'), 'mailto:user@example.com');
+  assert.equal(sanitizeSafeExternalUrl('javascript:alert(1)'), null);
+  assert.equal(sanitizeSafeExternalUrl('file:///etc/passwd'), null);
+  assert.equal(sanitizeSafeExternalUrl('not a valid url'), null);
+});
+
+test('formatDocumentTextExport formats ordered plain text and Markdown exports', () => {
+  const pages = [
+    { pageNumber: 2, text: 'Second page content' },
+    { pageNumber: 1, text: 'First page content' },
+  ];
+  const txt = formatDocumentTextExport('Report.pdf', pages, 'txt');
+  assert.ok(txt.includes('Report.pdf'));
+  assert.ok(txt.indexOf('Page 1') < txt.indexOf('Page 2'));
+  assert.ok(txt.includes('First page content'));
+
+  const md = formatDocumentTextExport('Report.pdf', pages, 'md');
+  assert.ok(md.includes('# Report.pdf'));
+  assert.ok(md.includes('## Page 1'));
+  assert.ok(md.includes('Second page content'));
+});
+
+test('parseImportedAnnotationsJson preserves rich text box formatting fields', () => {
+  const payload = JSON.stringify([
+    {
+      id: 'rt-1',
+      pageNumber: 1,
+      type: 'text',
+      color: '#1e293b',
+      opacity: 0.95,
+      strokeWidth: 1,
+      x: 0.1,
+      y: 0.2,
+      width: 0.3,
+      height: 0.1,
+      text: 'Formatted heading',
+      fontFamily: 'Times New Roman',
+      fontSize: 18,
+      fontBold: true,
+      fontItalic: true,
+      textAlign: 'center',
+      backgroundColor: '#fef08a',
+    },
+  ]);
+
+  const parsed = parseImportedAnnotationsJson(payload, 3);
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].fontFamily, 'Times New Roman');
+  assert.equal(parsed[0].fontSize, 18);
+  assert.equal(parsed[0].fontBold, true);
+  assert.equal(parsed[0].fontItalic, true);
+  assert.equal(parsed[0].textAlign, 'center');
+  assert.equal(parsed[0].backgroundColor, '#fef08a');
+});
+
+test('compareDocumentPages classifies identical, modified, added-only, and removed-only pages', () => {
+  const left = [
+    { pageNumber: 1, text: 'Alpha beta gamma' },
+    { pageNumber: 2, text: 'Old release notes draft' },
+    { pageNumber: 3, text: 'Legacy appendix removed later' },
+  ];
+  const right = [
+    { pageNumber: 1, text: 'Alpha beta gamma' },
+    { pageNumber: 2, text: 'New release notes final' },
+    { pageNumber: 3, text: 'Legacy appendix removed later' },
+    { pageNumber: 4, text: 'Extra summary page' },
+  ];
+
+  const diffs = compareDocumentPages(left, right);
+  assert.equal(diffs.length, 4);
+  assert.equal(diffs[0].status, 'identical');
+  assert.equal(diffs[0].similarity, 100);
+  assert.equal(diffs[1].status, 'modified');
+  assert.ok(diffs[1].addedSample.includes('New'));
+  assert.ok(diffs[1].removedSample.includes('Old'));
+  assert.equal(diffs[2].status, 'identical');
+  assert.equal(diffs[3].status, 'added-only');
+
+  const removedOnly = compareDocumentPages(
+    [
+      { pageNumber: 1, text: 'Same' },
+      { pageNumber: 2, text: 'Deleted page text' },
+    ],
+    [{ pageNumber: 1, text: 'Same' }]
+  );
+  assert.equal(removedOnly[1].status, 'removed-only');
+
+  const md = formatCompareReportMarkdown('v1.pdf', 'v2.pdf', diffs);
+  assert.ok(md.includes('# PDF Comparison Report'));
+  assert.ok(md.includes('**Page 2** (modified)'));
+  assert.ok(md.includes('**Page 4** (added-only)'));
+});
+
