@@ -53,6 +53,12 @@ import {
   SettingsModal,
 } from './components/Modals';
 
+import {
+  BUILD_KIT_MANIFEST,
+  fetchVerifiedBuildKit,
+  formatArchiveSize,
+} from './utils/downloadVerifier';
+
 const ACCENT_PALETTES: Record<AccentColorId, { main: string; hover: string; soft: string }> = {
   coral: { main: '#e14d3b', hover: '#c93e2d', soft: 'rgba(225, 77, 59, 0.16)' },
   cobalt: { main: '#3b82f6', hover: '#2563eb', soft: 'rgba(59, 130, 246, 0.18)' },
@@ -60,8 +66,6 @@ const ACCENT_PALETTES: Record<AccentColorId, { main: string; hover: string; soft
   amber: { main: '#f59e0b', hover: '#d97706', soft: 'rgba(245, 158, 11, 0.16)' },
   slate: { main: '#64748b', hover: '#475569', soft: 'rgba(100, 116, 139, 0.2)' },
 };
-
-const BUILD_KIT_DOWNLOAD_URL = './downloads/RJSP-PDF-Reader-Build-Kit-v1.0.0.zip';
 
 export default function App() {
   const [settings, setSettings] = useState<ReaderSettings>(DEFAULT_SETTINGS);
@@ -115,6 +119,8 @@ export default function App() {
   const [dragOver, setDragOver] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [selectionFloatingText, setSelectionFloatingText] = useState<string>('');
+  const [buildKitProgress, setBuildKitProgress] = useState<string | null>(null);
+  const buildKitSizeLabel = formatArchiveSize(BUILD_KIT_MANIFEST.byteLength);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -740,14 +746,27 @@ export default function App() {
     }
   };
 
-  const handleDownloadBuildKit = () => {
-    const link = document.createElement('a');
-    link.href = BUILD_KIT_DOWNLOAD_URL;
-    link.download = 'RJSP-PDF-Reader-Build-Kit-v1.0.0.zip';
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    showNotice('Downloading Windows Build Kit (RJSP-PDF-Reader-Build-Kit-v1.0.0.zip)...');
+  const handleDownloadBuildKit = async () => {
+    if (buildKitProgress) return;
+    setBuildKitProgress('Preparing...');
+    try {
+      const result = await fetchVerifiedBuildKit(BUILD_KIT_MANIFEST, (loaded, total) => {
+        if (total > 0) {
+          const pct = Math.min(100, Math.round((loaded / total) * 100));
+          setBuildKitProgress(`Downloading ${pct}%`);
+        } else {
+          setBuildKitProgress(`Downloading ${formatArchiveSize(loaded)}`);
+        }
+      });
+      triggerBrowserDownload(result.blob, result.fileName);
+      showNotice(
+        `Verified Build Kit downloaded (${formatArchiveSize(result.byteLength)}, ${BUILD_KIT_MANIFEST.fileCount} files).`
+      );
+    } catch (err: any) {
+      showNotice(err?.message || 'Build Kit download verification failed.');
+    } finally {
+      setBuildKitProgress(null);
+    }
   };
 
   const updateSettings = (patch: Partial<ReaderSettings>) => {
@@ -798,6 +817,8 @@ export default function App() {
           activeDoc={activeDoc}
           isDesktop={desktopBridge.isDesktop}
           appVersion={desktopBridge.appVersion}
+          buildKitSizeLabel={buildKitSizeLabel}
+          buildKitProgress={buildKitProgress}
           windowState={windowState}
           theme={settings.theme}
           resolvedDark={resolvedDark}
@@ -997,6 +1018,9 @@ export default function App() {
           <WelcomeView
             isDesktop={desktopBridge.isDesktop}
             appVersion={desktopBridge.appVersion}
+            buildKitSizeLabel={buildKitSizeLabel}
+            buildKitFileCount={BUILD_KIT_MANIFEST.fileCount}
+            buildKitProgress={buildKitProgress}
             recentFiles={recentFiles}
             onOpenFile={handleTriggerOpenFile}
             onOpenSample={handleOpenSample}

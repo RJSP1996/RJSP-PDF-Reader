@@ -1,0 +1,18 @@
+{
+  "fileName": "RJSP-PDF-Reader-Build-Kit-v1.0.0.zip",
+  "version": "1.0.0",
+  "build": "2026.12.30",
+  "byteLength": 6208830,
+  "uncompressedBytes": 11892236,
+  "fileCount": 495,
+  "sha256": "e20a41dfb2c5600bdbf9f00ab0610bd26457b3a27850b792604897019a40f951",
+  "builtAt": "2026-12-30T14:07:56.496Z",
+  "contents": [
+    "src/ (shared React + TypeScript UI & PDF engine)",
+    "dist/ (compiled production frontend & bundled offline fonts)",
+    "desktop/ (Electron Windows wrapper & NSIS/Portable builder config)",
+    "build-kit/ (Windows .bat/.ps1 build scripts & multi-res .ico icons)",
+    "public/pdfjs/ (offline CMaps, standard fonts, ICC profiles, WASM decoders)",
+    "public/samples/ (sample PDFs) & documentation (README, FEATURES, SHORTCUTS)"
+  ]
+}

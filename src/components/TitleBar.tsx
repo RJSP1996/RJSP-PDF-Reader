@@ -17,6 +17,8 @@ interface TitleBarProps {
   activeDoc: OpenDocumentTab | null;
   isDesktop: boolean;
   appVersion: string;
+  buildKitSizeLabel: string;
+  buildKitProgress: string | null;
   windowState: DesktopWindowState;
   theme: ThemeMode;
   resolvedDark: boolean;
@@ -32,6 +34,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   activeDoc,
   isDesktop,
   appVersion,
+  buildKitSizeLabel,
+  buildKitProgress,
   windowState,
   theme,
   resolvedDark,
@@ -88,14 +92,17 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         {!isDesktop && (
           <button
             type="button"
+            disabled={Boolean(buildKitProgress)}
             onClick={onDownloadBuildKit}
             data-testid="download-build-kit-btn"
-            title="Download complete Windows Installer & Build Kit (.zip)"
-            className="mr-1 inline-flex items-center gap-1.5 rounded-md bg-[var(--accent-color)] px-2.5 py-1 text-[11px] font-semibold text-white shadow-sm transition-all duration-150 hover:brightness-110 active:scale-[0.97] whitespace-nowrap shrink-0 cursor-pointer"
+            title={`Download complete Windows Installer & Build Kit (${buildKitSizeLabel} .zip)`}
+            className="mr-1 inline-flex items-center gap-1.5 rounded-md bg-[var(--accent-color)] px-2.5 py-1 text-[11px] font-semibold text-white shadow-sm transition-all duration-150 hover:brightness-110 active:scale-[0.97] disabled:opacity-75 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Download className="h-3.5 w-3.5" />
-            <span className="hidden md:inline">Download Build Kit (.zip)</span>
-            <span className="md:hidden">Build Kit</span>
+            <span className="hidden md:inline">
+              {buildKitProgress || `Download Build Kit (${buildKitSizeLabel})`}
+            </span>
+            <span className="md:hidden">{buildKitProgress || 'Build Kit'}</span>
           </button>
         )}
 

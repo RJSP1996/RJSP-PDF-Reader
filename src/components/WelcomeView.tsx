@@ -15,6 +15,9 @@ import { formatFileSize } from '../engine/pdfUtils';
 interface WelcomeViewProps {
   isDesktop: boolean;
   appVersion: string;
+  buildKitSizeLabel: string;
+  buildKitFileCount: number;
+  buildKitProgress: string | null;
   recentFiles: RecentFileEntry[];
   onOpenFile: () => void;
   onOpenSample: (sampleName: 'manual' | 'report') => void;
@@ -27,6 +30,9 @@ interface WelcomeViewProps {
 export const WelcomeView: React.FC<WelcomeViewProps> = ({
   isDesktop,
   appVersion,
+  buildKitSizeLabel,
+  buildKitFileCount,
+  buildKitProgress,
   recentFiles,
   onOpenFile,
   onOpenSample,
@@ -139,16 +145,17 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
           {!isDesktop && (
             <button
               type="button"
+              disabled={Boolean(buildKitProgress)}
               onClick={onDownloadBuildKit}
               data-testid="welcome-download-build-kit-btn"
-              className="flex flex-col items-start rounded-xl border border-[var(--accent-color)]/45 bg-[var(--accent-soft)] p-4 text-left transition-all duration-150 hover:brightness-110 active:scale-[0.98] cursor-pointer"
+              className="flex flex-col items-start rounded-xl border border-[var(--accent-color)]/45 bg-[var(--accent-soft)] p-4 text-left transition-all duration-150 hover:brightness-110 active:scale-[0.98] disabled:opacity-75 cursor-pointer"
             >
               <Download className="mb-2.5 h-5 w-5 text-[var(--accent-color)]" />
               <span className="text-xs font-semibold text-slate-900 dark:text-white">
-                Download Windows Build Kit
+                {buildKitProgress || 'Download Windows Build Kit'}
               </span>
               <span className="mt-1 text-[11px] text-slate-600 dark:text-[#c7ccd4]">
-                Complete source, runtime, icons & installer builder (.zip).
+                {buildKitSizeLabel} ZIP · {buildKitFileCount} files — source, runtime, WASM decoders, icons & installer builder.
               </span>
             </button>
           )}

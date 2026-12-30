@@ -14,8 +14,8 @@ fs.mkdirSync(PNG_DIR, { recursive: true });
 fs.mkdirSync(path.join(ROOT, 'public/samples'), { recursive: true });
 fs.mkdirSync(path.join(ROOT, 'public/pdfjs'), { recursive: true });
 
-// 1. Copy pdfjs-dist offline resources (cmaps, standard_fonts, iccs)
-for (const folder of ['cmaps', 'standard_fonts', 'iccs']) {
+// 1. Copy pdfjs-dist offline resources (cmaps, standard_fonts, iccs, wasm, image_decoders)
+for (const folder of ['cmaps', 'standard_fonts', 'iccs', 'wasm', 'image_decoders']) {
   const src = path.join(ROOT, 'node_modules/pdfjs-dist', folder);
   const dest = path.join(ROOT, 'public/pdfjs', folder);
   if (fs.existsSync(src)) {
