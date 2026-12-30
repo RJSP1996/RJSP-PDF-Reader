@@ -4,6 +4,7 @@ import {
   type RecentFileEntry,
   type SystemFontOption,
 } from '../types/pdf';
+import { mergeReaderSettings } from '../utils/settingsUtils';
 
 export interface DesktopWindowState {
   isMaximized: boolean;
@@ -102,11 +103,11 @@ export async function loadPersistedSettings(): Promise<ReaderSettings> {
   try {
     if (isDesktopRuntime() && window.rjspDesktop?.loadSettings) {
       const native = await window.rjspDesktop.loadSettings();
-      if (native) return { ...DEFAULT_SETTINGS, ...native };
+      if (native) return mergeReaderSettings(DEFAULT_SETTINGS, native);
     }
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (!raw) return DEFAULT_SETTINGS;
-    return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+    return mergeReaderSettings(DEFAULT_SETTINGS, JSON.parse(raw));
   } catch {
     return DEFAULT_SETTINGS;
   }
@@ -134,11 +135,12 @@ export function loadRecentFiles(): RecentFileEntry[] {
   }
 }
 
-export function recordRecentFile(entry: RecentFileEntry): RecentFileEntry[] {
+export function recordRecentFile(entry: RecentFileEntry, maxItems = 12): RecentFileEntry[] {
   const existing = loadRecentFiles().filter(
     (item) => item.fileName !== entry.fileName || item.filePath !== entry.filePath
   );
-  const updated = [entry, ...existing].slice(0, 12);
+  const limit = Math.min(30, Math.max(3, Math.round(maxItems)));
+  const updated = [entry, ...existing].slice(0, limit);
   try {
     localStorage.setItem(RECENTS_KEY, JSON.stringify(updated));
   } catch {
@@ -174,7 +176,7 @@ export const desktopBridge: DesktopBridgeApi = {
     return isDesktopRuntime();
   },
   get appVersion() {
-    return (typeof window !== 'undefined' && window.rjspDesktop?.appVersion) || '1.6.0';
+    return (typeof window !== 'undefined' && window.rjspDesktop?.appVersion) || '1.7.0';
   },
   get platform() {
     return (typeof window !== 'undefined' && window.rjspDesktop?.platform) || 'web-preview';

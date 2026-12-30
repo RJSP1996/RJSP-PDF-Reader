@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { PDFDocument } from 'pdf-lib';
+import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import {
   applyWatermarkAndHeaders,
   createPdfFromLocalFiles,
@@ -9,6 +10,7 @@ import {
   rebuildPdfWithOrder,
   sanitizeAndFlattenPdf,
   savePdfWithEdits,
+  updatePdfMetadataAndOutline,
 } from './pdfEditorService';
 
 test('savePdfWithEdits persists AcroForm values, multi-line text, and rubber stamps', async () => {
@@ -294,5 +296,46 @@ test('savePdfWithEdits renders rich text boxes with size, bold, italic, align, a
   assert.ok(subject.includes('"textAlign":"center"'));
   assert.ok(subject.includes('"backgroundColor":"#fef08a"'));
   assert.ok(reloaded.getPage(0).node.Annots() !== undefined);
+});
+
+test('updatePdfMetadataAndOutline updates info fields, preserves RJSP state, and writes PDF outline bookmarks', async () => {
+  const doc = await PDFDocument.create();
+  doc.addPage([612, 792]);
+  doc.addPage([612, 792]);
+  doc.setSubject('Old Subject RJSP_STATE_V1:{"annotations":[],"bookmarks":[]}');
+  const initial = await doc.save();
+
+  const updated = await updatePdfMetadataAndOutline(initial, {
+    metadata: {
+      title: 'Annual Engineering Handbook',
+      author: 'RJSP Team',
+      subject: 'Updated Subject',
+      keywords: 'engineering, pdf, offline',
+      creator: 'RJSP PDF Reader',
+      producer: 'RJSP Engine',
+    },
+    outline: [
+      { id: 'o1', title: 'Chapter 1: Overview', pageNumber: 1 },
+      { id: 'o2', title: 'Chapter 2: Details', pageNumber: 2 },
+    ],
+  });
+
+  const reloaded = await PDFDocument.load(updated, { updateMetadata: false });
+  assert.equal(reloaded.getTitle(), 'Annual Engineering Handbook');
+  assert.equal(reloaded.getAuthor(), 'RJSP Team');
+  assert.ok((reloaded.getSubject() || '').startsWith('Updated Subject'));
+  assert.ok((reloaded.getSubject() || '').includes('RJSP_STATE_V1:'));
+  assert.equal(reloaded.getKeywords(), 'engineering pdf offline');
+  assert.equal(reloaded.getCreator(), 'RJSP PDF Reader');
+  assert.equal(reloaded.getProducer(), 'RJSP Engine');
+
+  // Confirm pdfjs-dist parses the generated /Outlines tree
+  const task = getDocument({ data: updated.slice(), useWorkerFetch: false });
+  const pdf = await task.promise;
+  const outline = await pdf.getOutline();
+  assert.equal(outline?.length, 2);
+  assert.equal(outline?.[0]?.title, 'Chapter 1: Overview');
+  assert.equal(outline?.[1]?.title, 'Chapter 2: Details');
+  await task.destroy();
 });
 

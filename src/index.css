@@ -103,6 +103,31 @@ body,
   filter: sepia(0.32) brightness(0.95) contrast(0.96);
 }
 
+.pdf-page-grid-overlay {
+  background-image:
+    linear-gradient(to right, rgba(59, 130, 246, 0.16) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(59, 130, 246, 0.16) 1px, transparent 1px),
+    linear-gradient(to right, rgba(59, 130, 246, 0.28) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(59, 130, 246, 0.28) 1px, transparent 1px);
+  background-size: 20px 20px, 20px 20px, 100px 100px, 100px 100px;
+}
+
+.ui-high-contrast [data-testid="app-titlebar"],
+.ui-high-contrast [data-testid="acrobat-left-rail"],
+.ui-high-contrast [data-testid="acrobat-right-rail"],
+.ui-high-contrast [data-testid="status-bar"],
+.ui-high-contrast [data-testid="acrobat-floating-hud"] {
+  border-color: #6b6b6b !important;
+}
+
+.ui-density-compact header[data-testid="app-titlebar"] {
+  height: 34px;
+}
+
+.ui-density-compact footer[data-testid="status-bar"] {
+  height: 24px;
+}
+
 @media print {
   .no-print {
     display: none !important;

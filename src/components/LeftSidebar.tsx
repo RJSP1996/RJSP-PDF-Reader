@@ -105,10 +105,10 @@ const ThumbnailTile: React.FC<ThumbnailTileProps> = ({
       className={`group flex w-full flex-col items-center gap-1.5 rounded-lg p-2 transition-all duration-150 cursor-pointer ${
         isActive
           ? 'bg-[var(--accent-soft)] ring-1 ring-[var(--accent-color)]'
-          : 'hover:bg-slate-200/70 dark:hover:bg-[#2a2f3a]'
+          : 'hover:bg-slate-200/70 dark:hover:bg-[#3a3a3a]'
       }`}
     >
-      <div className="relative overflow-hidden rounded border border-slate-300 bg-white shadow-sm dark:border-[#39404e]">
+      <div className="relative overflow-hidden rounded border border-slate-300 bg-white shadow-sm dark:border-[#4a4a4a]">
         <canvas
           ref={canvasRef}
           className={`block max-w-[144px] h-auto transition-opacity duration-200 ${
@@ -177,7 +177,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           onClick={() => node.pageNumber && onSelectPage(node.pageNumber)}
           disabled={!node.pageNumber}
           style={{ paddingLeft: `${10 + depth * 14}px` }}
-          className="flex w-full items-center justify-between gap-2 rounded-md py-1.5 pr-2 text-left text-xs text-slate-700 transition-colors hover:bg-slate-200/70 disabled:opacity-60 dark:text-[#d1d5db] dark:hover:bg-[#2a2f3a] cursor-pointer"
+          className="flex w-full items-center justify-between gap-2 rounded-md py-1.5 pr-2 text-left text-xs text-slate-700 transition-colors hover:bg-slate-200/70 disabled:opacity-60 dark:text-[#d1d5db] dark:hover:bg-[#3a3a3a] cursor-pointer"
         >
           <span className="truncate">{node.title}</span>
           {node.pageNumber && (
@@ -197,11 +197,11 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
   return (
     <aside
-      className="no-print flex w-64 shrink-0 flex-col border-r border-slate-200 bg-slate-100 dark:border-[#2d323d] dark:bg-[#1e2128]"
+      className="no-print flex w-64 shrink-0 flex-col border-r border-slate-200 bg-slate-100 dark:border-[#3e3e3e] dark:bg-[#262626]"
       data-testid="left-sidebar"
     >
       {/* Segmented Sidebar Tabs */}
-      <div className="grid grid-cols-4 gap-1 border-b border-slate-200 p-1.5 dark:border-[#2d323d]">
+      <div className="grid grid-cols-4 gap-1 border-b border-slate-200 p-1.5 dark:border-[#3e3e3e]">
         {(
           [
             { id: 'thumbnails', label: 'Pages', icon: Grid },
@@ -221,7 +221,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               title={tab.label}
               className={`flex flex-col items-center justify-center gap-0.5 rounded-md py-1.5 text-[10px] font-medium transition-all cursor-pointer ${
                 active
-                  ? 'bg-white text-slate-900 shadow-sm dark:bg-[#2a2f3a] dark:text-white'
+                  ? 'bg-white text-slate-900 shadow-sm dark:bg-[#3a3a3a] dark:text-white'
                   : 'text-slate-600 hover:text-slate-900 dark:text-[#9ca3af] dark:hover:text-white'
               }`}
             >
@@ -273,7 +273,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
             <button
               type="button"
               onClick={onAddBookmark}
-              className="flex w-full items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white py-1.5 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 dark:border-[#373d4a] dark:bg-[#252932] dark:text-[#e6e8ec] dark:hover:bg-[#2d323d] cursor-pointer"
+              className="flex w-full items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white py-1.5 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 dark:border-[#373d4a] dark:bg-[#323232] dark:text-[#e6e8ec] dark:hover:bg-[#3e3e3e] cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5 text-[var(--accent-color)]" />
               Bookmark Page {doc.currentPage}
@@ -290,7 +290,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   return (
                     <div
                       key={bm.id}
-                      className="flex items-center justify-between gap-1 rounded-md px-2 py-1.5 text-xs hover:bg-slate-200/70 dark:hover:bg-[#2a2f3a]"
+                      className="flex items-center justify-between gap-1 rounded-md px-2 py-1.5 text-xs hover:bg-slate-200/70 dark:hover:bg-[#3a3a3a]"
                     >
                       {isEditing ? (
                         <form
@@ -313,7 +313,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                               }
                             }}
                             aria-label="Bookmark label"
-                            className="h-6 min-w-0 flex-1 rounded border border-[var(--accent-color)] bg-white px-1.5 text-xs text-slate-900 focus:outline-none dark:bg-[#17191e] dark:text-[#eef0f3]"
+                            className="h-6 min-w-0 flex-1 rounded border border-[var(--accent-color)] bg-white px-1.5 text-xs text-slate-900 focus:outline-none dark:bg-[#1e1e1e] dark:text-[#eef0f3]"
                           />
                           <button
                             type="submit"
@@ -388,7 +388,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 {doc.attachments.map((att, idx) => (
                   <div
                     key={`${att.name}-${idx}`}
-                    className="flex items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-2 dark:border-[#323744] dark:bg-[#252932]"
+                    className="flex items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-2 dark:border-[#444444] dark:bg-[#323232]"
                   >
                     <div className="min-w-0">
                       <p className="truncate text-xs font-medium text-slate-800 dark:text-[#e6e8ec]">

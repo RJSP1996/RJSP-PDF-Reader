@@ -289,7 +289,7 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
     pageFilter === 'invert' ? 'Night Invert' : pageFilter === 'sepia' ? 'Sepia Tint' : 'Standard';
 
   return (
-    <div className="no-print shrink-0 border-b border-slate-200 bg-slate-50 dark:border-[#2d323d] dark:bg-[#20232b]">
+    <div className="no-print shrink-0 border-b border-slate-200 bg-slate-50 dark:border-[#3e3e3e] dark:bg-[#323232]">
       {/* Primary Toolbar (tight sleek spacing) */}
       <div className="flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-1">
         {/* Left Group: File Actions & Sidebar Toggle */}
@@ -305,7 +305,7 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
             <PanelLeft className="h-4 w-4" />
           </button>
 
-          <div className="mx-1 h-4 w-px bg-slate-300 dark:bg-[#323744]" />
+          <div className="mx-1 h-4 w-px bg-slate-300 dark:bg-[#444444]" />
 
           <button
             type="button"
@@ -414,7 +414,7 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
               value={activeDoc ? pageInput : '—'}
               onChange={(e) => setPageInput(e.target.value)}
               onBlur={handlePageSubmit}
-              className="h-7 w-12 rounded border border-slate-300 bg-white px-1.5 text-center text-xs font-mono-tabular text-slate-900 focus:border-[var(--accent-color)] focus:outline-none disabled:opacity-50 dark:border-[#363c4a] dark:bg-[#17191e] dark:text-[#f1f3f6]"
+              className="h-7 w-12 rounded border border-slate-300 bg-white px-1.5 text-center text-xs font-mono-tabular text-slate-900 focus:border-[var(--accent-color)] focus:outline-none disabled:opacity-50 dark:border-[#484848] dark:bg-[#1e1e1e] dark:text-[#f1f3f6]"
             />
             <span className="text-xs font-mono-tabular text-slate-500 dark:text-[#9097a5]">
               / {activeDoc ? activeDoc.pageCount : 0}
@@ -432,7 +432,7 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
             <ChevronRight className="h-4 w-4" />
           </button>
 
-          <div className="mx-1 h-4 w-px bg-slate-300 dark:bg-[#323744]" />
+          <div className="mx-1 h-4 w-px bg-slate-300 dark:bg-[#444444]" />
 
           <button
             type="button"
@@ -467,7 +467,7 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
                   onSetZoom(Number(val), 'custom');
                 }
               }}
-              className="h-7 appearance-none rounded border border-slate-300 bg-white pr-6 pl-2 text-xs font-mono-tabular text-slate-900 focus:border-[var(--accent-color)] focus:outline-none disabled:opacity-50 dark:border-[#363c4a] dark:bg-[#17191e] dark:text-[#f1f3f6]"
+              className="h-7 appearance-none rounded border border-slate-300 bg-white pr-6 pl-2 text-xs font-mono-tabular text-slate-900 focus:border-[var(--accent-color)] focus:outline-none disabled:opacity-50 dark:border-[#484848] dark:bg-[#1e1e1e] dark:text-[#f1f3f6]"
             >
               <option value="fit-width">Fit Width ({activeDoc ? Math.round(activeDoc.zoom * 100) : 100}%)</option>
               <option value="fit-page">Fit Page ({activeDoc ? Math.round(activeDoc.zoom * 100) : 100}%)</option>
@@ -526,7 +526,7 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
 
         {/* Right Group: Layout, Rotate, Annotate, Search, Inspector */}
         <div className="flex items-center gap-1">
-          <div className="flex items-center rounded-md border border-slate-200 bg-slate-100 p-0.5 dark:border-[#323744] dark:bg-[#17191e]">
+          <div className="flex items-center rounded-md border border-slate-200 bg-slate-100 p-0.5 dark:border-[#444444] dark:bg-[#1e1e1e]">
             {(
               [
                 { id: 'continuous', label: 'Continuous', icon: Layers },
@@ -579,7 +579,7 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
             <RotateCw className="h-4 w-4" />
           </button>
 
-          <div className="mx-0.5 h-4 w-px bg-slate-300 dark:bg-[#323744]" />
+          <div className="mx-0.5 h-4 w-px bg-slate-300 dark:bg-[#444444]" />
 
           <button
             type="button"
@@ -715,7 +715,7 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
       {/* Secondary Annotation Toolbar */}
       {showAnnotationBar && !disabledDoc && (
         <div
-          className="flex flex-wrap items-center justify-between gap-1.5 border-t border-slate-200 bg-slate-100/80 px-2.5 py-1 dark:border-[#2d323d] dark:bg-[#1b1e25]"
+          className="flex flex-wrap items-center justify-between gap-1.5 border-t border-slate-200 bg-slate-100/80 px-2.5 py-1 dark:border-[#3e3e3e] dark:bg-[#262626]"
           data-testid="annotation-toolbar"
         >
           <div className="flex flex-wrap items-center gap-0.5">
@@ -740,7 +740,7 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
               <Redo2 className="h-3.5 w-3.5" />
             </button>
 
-            <div className="mx-1 h-4 w-px bg-slate-300 dark:bg-[#323744]" />
+            <div className="mx-1 h-4 w-px bg-slate-300 dark:bg-[#444444]" />
 
             {(
               [
@@ -775,7 +775,7 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
               );
             })}
 
-            <div className="mx-1 h-4 w-px bg-slate-300 dark:bg-[#323744]" />
+            <div className="mx-1 h-4 w-px bg-slate-300 dark:bg-[#444444]" />
 
             <button
               type="button"
@@ -827,7 +827,7 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
 
               {showStampMenu && (
                 <div
-                  className="absolute left-0 top-8 z-50 w-64 rounded-xl border border-slate-200 bg-white p-3 shadow-xl dark:border-[#343a47] dark:bg-[#20232b]"
+                  className="absolute left-0 top-8 z-50 w-64 rounded-xl border border-slate-200 bg-white p-3 shadow-xl dark:border-[#444444] dark:bg-[#323232]"
                   data-testid="stamp-popover"
                 >
                   <div className="mb-2 flex items-center justify-between text-[11px] font-semibold text-slate-700 dark:text-[#d1d5db]">
@@ -876,14 +876,14 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
                       setCustomStampText('');
                       setShowStampMenu(false);
                     }}
-                    className="mt-2.5 flex gap-1.5 border-t border-slate-200 pt-2.5 dark:border-[#2e333e]"
+                    className="mt-2.5 flex gap-1.5 border-t border-slate-200 pt-2.5 dark:border-[#3e3e3e]"
                   >
                     <input
                       type="text"
                       value={customStampText}
                       onChange={(e) => setCustomStampText(e.target.value)}
                       placeholder="Custom stamp..."
-                      className="h-7 min-w-0 flex-1 rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-[#363c4a] dark:bg-[#17191e] dark:text-[#eef0f3]"
+                      className="h-7 min-w-0 flex-1 rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-[#484848] dark:bg-[#1e1e1e] dark:text-[#eef0f3]"
                     />
                     <button
                       type="submit"
@@ -916,7 +916,7 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
               ))}
             </div>
 
-            <div className="h-4 w-px bg-slate-300 dark:bg-[#323744]" />
+            <div className="h-4 w-px bg-slate-300 dark:bg-[#444444]" />
 
             <label className="flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-[#9ca3af]">
               <span>Opacity</span>
@@ -939,7 +939,7 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
               <select
                 value={annotationStroke}
                 onChange={(e) => onChangeAnnotationStroke(Number(e.target.value))}
-                className="h-6 rounded border border-slate-300 bg-white px-1 text-[11px] font-mono-tabular dark:border-[#363c4a] dark:bg-[#17191e] dark:text-[#e5e7eb]"
+                className="h-6 rounded border border-slate-300 bg-white px-1 text-[11px] font-mono-tabular dark:border-[#484848] dark:bg-[#1e1e1e] dark:text-[#e5e7eb]"
               >
                 <option value={1.5}>1.5px</option>
                 <option value={2.5}>2.5px</option>
@@ -956,7 +956,7 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
                   aria-label="Annotation Font Family"
                   title="Font for Text Comments & Stamps"
                   data-testid="annotation-font-select"
-                  className="h-6 max-w-[140px] rounded border border-slate-300 bg-white px-1.5 text-[11px] dark:border-[#363c4a] dark:bg-[#17191e] dark:text-[#e5e7eb]"
+                  className="h-6 max-w-[140px] rounded border border-slate-300 bg-white px-1.5 text-[11px] dark:border-[#484848] dark:bg-[#1e1e1e] dark:text-[#e5e7eb]"
                 >
                   {(systemFonts.length > 0
                     ? systemFonts
@@ -978,7 +978,7 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
                     title="Detect all fonts installed on this computer"
                     aria-label="Detect Computer Fonts"
                     data-testid="detect-fonts-btn"
-                    className="inline-flex h-6 items-center gap-1 rounded border border-slate-300 bg-white px-1.5 text-[10px] font-medium text-slate-700 hover:bg-slate-100 dark:border-[#363c4a] dark:bg-[#17191e] dark:text-[#d1d5db] dark:hover:bg-[#2a2f3a] cursor-pointer"
+                    className="inline-flex h-6 items-center gap-1 rounded border border-slate-300 bg-white px-1.5 text-[10px] font-medium text-slate-700 hover:bg-slate-100 dark:border-[#484848] dark:bg-[#1e1e1e] dark:text-[#d1d5db] dark:hover:bg-[#3a3a3a] cursor-pointer"
                   >
                     <RefreshCw className="h-3 w-3 text-[var(--accent-color)]" />
                     <span className="hidden xl:inline">Detect</span>
@@ -1002,7 +1002,7 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
                       onClick={() => fontInputRef.current?.click()}
                       title="Load custom .ttf / .otf font file from computer"
                       aria-label="Load Local Font File"
-                      className="inline-flex h-6 items-center gap-1 rounded border border-slate-300 bg-white px-1.5 text-[10px] font-medium text-slate-700 hover:bg-slate-100 dark:border-[#363c4a] dark:bg-[#17191e] dark:text-[#d1d5db] dark:hover:bg-[#2a2f3a] cursor-pointer"
+                      className="inline-flex h-6 items-center gap-1 rounded border border-slate-300 bg-white px-1.5 text-[10px] font-medium text-slate-700 hover:bg-slate-100 dark:border-[#484848] dark:bg-[#1e1e1e] dark:text-[#d1d5db] dark:hover:bg-[#3a3a3a] cursor-pointer"
                     >
                       <Upload className="h-3 w-3" />
                     </button>
@@ -1019,7 +1019,7 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
               onChangeAnnotationTextAlign &&
               onChangeAnnotationBgColor && (
                 <div
-                  className="flex items-center gap-1 border-l border-slate-300 pl-2 dark:border-[#323744]"
+                  className="flex items-center gap-1 border-l border-slate-300 pl-2 dark:border-[#444444]"
                   data-testid="rich-text-toolbar"
                 >
                   <input
@@ -1033,7 +1033,7 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
                     aria-label="Text Size"
                     title="Text box font size (pt)"
                     data-testid="toolbar-text-font-size"
-                    className="h-6 w-11 rounded border border-slate-300 bg-white px-1 text-center font-mono-tabular text-[11px] dark:border-[#363c4a] dark:bg-[#17191e] dark:text-[#e5e7eb]"
+                    className="h-6 w-11 rounded border border-slate-300 bg-white px-1 text-center font-mono-tabular text-[11px] dark:border-[#484848] dark:bg-[#1e1e1e] dark:text-[#e5e7eb]"
                   />
                   <button
                     type="button"
@@ -1045,7 +1045,7 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
                     className={`inline-flex h-6 w-6 items-center justify-center rounded border cursor-pointer ${
                       annotationFontBold
                         ? 'border-[var(--accent-color)] bg-[var(--accent-soft)] text-[var(--accent-color)]'
-                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-[#363c4a] dark:bg-[#17191e] dark:text-[#d1d5db]'
+                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-[#484848] dark:bg-[#1e1e1e] dark:text-[#d1d5db]'
                     }`}
                   >
                     <Bold className="h-3 w-3" />
@@ -1060,12 +1060,12 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
                     className={`inline-flex h-6 w-6 items-center justify-center rounded border cursor-pointer ${
                       annotationFontItalic
                         ? 'border-[var(--accent-color)] bg-[var(--accent-soft)] text-[var(--accent-color)]'
-                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-[#363c4a] dark:bg-[#17191e] dark:text-[#d1d5db]'
+                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-[#484848] dark:bg-[#1e1e1e] dark:text-[#d1d5db]'
                     }`}
                   >
                     <Italic className="h-3 w-3" />
                   </button>
-                  <div className="flex items-center rounded border border-slate-300 bg-white p-0.5 dark:border-[#363c4a] dark:bg-[#17191e]">
+                  <div className="flex items-center rounded border border-slate-300 bg-white p-0.5 dark:border-[#484848] dark:bg-[#1e1e1e]">
                     {(
                       [
                         { id: 'left', icon: AlignLeft, label: 'Text Align Left' },
@@ -1084,7 +1084,7 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
                           className={`inline-flex h-4.5 w-5 items-center justify-center rounded cursor-pointer ${
                             annotationTextAlign === al.id
                               ? 'bg-[var(--accent-color)] text-white'
-                              : 'text-slate-600 hover:bg-slate-100 dark:text-[#9ca3af] dark:hover:bg-[#2a2f3a]'
+                              : 'text-slate-600 hover:bg-slate-100 dark:text-[#9ca3af] dark:hover:bg-[#3a3a3a]'
                           }`}
                         >
                           <Icon className="h-3 w-3" />
@@ -1101,7 +1101,7 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
                     className={`inline-flex h-6 items-center gap-1 rounded border px-1.5 text-[10px] font-medium cursor-pointer ${
                       annotationBgColor
                         ? 'border-[var(--accent-color)] bg-[var(--accent-soft)] text-[var(--accent-color)]'
-                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-[#363c4a] dark:bg-[#17191e] dark:text-[#d1d5db]'
+                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-[#484848] dark:bg-[#1e1e1e] dark:text-[#d1d5db]'
                     }`}
                   >
                     <span
@@ -1130,7 +1130,7 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
       {/* Search Bar + Clickable Match List */}
       {showSearchBar && !disabledDoc && (
         <div
-          className="border-t border-slate-200 bg-slate-100 dark:border-[#2d323d] dark:bg-[#191c22]"
+          className="border-t border-slate-200 bg-slate-100 dark:border-[#3e3e3e] dark:bg-[#242424]"
           data-testid="search-bar"
         >
           <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
@@ -1150,7 +1150,7 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
                 }}
                 placeholder="Find words or phrases across document..."
                 aria-label="Search document text"
-                className="h-7 flex-1 rounded border border-slate-300 bg-white px-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[var(--accent-color)] focus:outline-none dark:border-[#363c4a] dark:bg-[#14161b] dark:text-[#f1f3f6]"
+                className="h-7 flex-1 rounded border border-slate-300 bg-white px-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[var(--accent-color)] focus:outline-none dark:border-[#484848] dark:bg-[#1e1e1e] dark:text-[#f1f3f6]"
               />
               <button
                 type="button"
@@ -1160,7 +1160,7 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
                 className={`h-7 rounded px-2 text-[11px] font-mono-tabular transition-colors cursor-pointer ${
                   searchCaseSensitive
                     ? 'bg-[var(--accent-color)] text-white'
-                    : 'border border-slate-300 text-slate-600 hover:bg-slate-200 dark:border-[#363c4a] dark:text-[#9ca3af] dark:hover:bg-[#2a2f3a]'
+                    : 'border border-slate-300 text-slate-600 hover:bg-slate-200 dark:border-[#484848] dark:text-[#9ca3af] dark:hover:bg-[#3a3a3a]'
                 }`}
               >
                 Aa
@@ -1217,7 +1217,7 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
 
           {showSearchList && searchQuery.trim() && searchMatches.length > 0 && (
             <div
-              className="max-h-44 overflow-y-auto border-t border-slate-200 bg-white/80 px-3 py-1.5 dark:border-[#2d323d] dark:bg-[#14161b]"
+              className="max-h-44 overflow-y-auto border-t border-slate-200 bg-white/80 px-3 py-1.5 dark:border-[#3e3e3e] dark:bg-[#1e1e1e]"
               data-testid="search-results-list"
             >
               <div className="grid grid-cols-1 gap-1 sm:grid-cols-2 lg:grid-cols-3">
@@ -1231,10 +1231,10 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
                       className={`flex items-center gap-2 rounded-md border px-2 py-1 text-left text-[11px] transition-colors cursor-pointer ${
                         isCurrent
                           ? 'border-[var(--accent-color)] bg-[var(--accent-soft)] text-slate-900 dark:text-white'
-                          : 'border-slate-200 bg-white hover:bg-slate-100 text-slate-700 dark:border-[#2b303c] dark:bg-[#1e2128] dark:text-[#cbd0d8] dark:hover:bg-[#272b35]'
+                          : 'border-slate-200 bg-white hover:bg-slate-100 text-slate-700 dark:border-[#3e3e3e] dark:bg-[#262626] dark:text-[#cbd0d8] dark:hover:bg-[#363636]'
                       }`}
                     >
-                      <span className="shrink-0 rounded bg-slate-200 px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-slate-700 dark:bg-[#2d323e] dark:text-[#e2e5ea]">
+                      <span className="shrink-0 rounded bg-slate-200 px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-slate-700 dark:bg-[#3a3a3a] dark:text-[#e2e5ea]">
                         p.{m.pageNumber}
                       </span>
                       <span className="truncate">{m.snippet}</span>

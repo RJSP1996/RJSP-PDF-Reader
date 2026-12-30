@@ -1,7 +1,9 @@
 import {
   PDFArray,
   PDFDocument,
+  PDFHexString,
   PDFName,
+  PDFNumber,
   PDFString,
   StandardFonts,
   degrees,
@@ -1195,6 +1197,112 @@ export async function sanitizeAndFlattenPdf(
       }
     } else {
       pdfDoc.setSubject(cleanSubject);
+    }
+  }
+
+  return pdfDoc.save({ useObjectStreams: true });
+}
+
+export interface EditablePdfMetadata {
+  title?: string;
+  author?: string;
+  subject?: string;
+  keywords?: string;
+  creator?: string;
+  producer?: string;
+}
+
+export interface EditableOutlineEntry {
+  id: string;
+  title: string;
+  pageNumber: number; // 1-indexed
+}
+
+function encodePdfTextObject(text: string): PDFString | PDFHexString {
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) > 0x7e) {
+      return PDFHexString.fromText(text);
+    }
+  }
+  return PDFString.of(text);
+}
+
+/**
+ * Updates PDF document info metadata (preserving any embedded RJSP_STATE_V1 payload)
+ * and replaces the ISO 32000-1 /Outlines bookmark tree cleanly.
+ */
+export async function updatePdfMetadataAndOutline(
+  sourceBytes: Uint8Array,
+  options: {
+    metadata?: EditablePdfMetadata;
+    outline?: EditableOutlineEntry[];
+  }
+): Promise<Uint8Array> {
+  const pdfDoc = await PDFDocument.load(sourceBytes, {
+    ignoreEncryption: true,
+    updateMetadata: false,
+  });
+
+  if (options.metadata) {
+    const m = options.metadata;
+    if (m.title !== undefined) pdfDoc.setTitle(m.title.trim());
+    if (m.author !== undefined) pdfDoc.setAuthor(m.author.trim());
+    if (m.subject !== undefined) {
+      const existingRaw = pdfDoc.getSubject() || '';
+      const markerIdx = existingRaw.indexOf(RJSP_MARKER_SUBJECT_PREFIX);
+      const suffix = markerIdx >= 0 ? existingRaw.slice(markerIdx) : '';
+      const cleanNew = m.subject.trim();
+      pdfDoc.setSubject(suffix ? (cleanNew ? `${cleanNew} ${suffix}` : suffix) : cleanNew);
+    }
+    if (m.keywords !== undefined) {
+      const kwList = m.keywords
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      pdfDoc.setKeywords(kwList);
+    }
+    if (m.creator !== undefined) pdfDoc.setCreator(m.creator.trim());
+    if (m.producer !== undefined) pdfDoc.setProducer(m.producer.trim());
+    pdfDoc.setModificationDate(new Date());
+  }
+
+  if (options.outline !== undefined) {
+    const pages = pdfDoc.getPages();
+    const validEntries = options.outline
+      .map((entry) => ({
+        title: entry.title.trim(),
+        pageNumber: Math.min(Math.max(1, Math.round(entry.pageNumber || 1)), Math.max(1, pages.length)),
+      }))
+      .filter((e) => e.title.length > 0);
+
+    if (validEntries.length === 0 || pages.length === 0) {
+      pdfDoc.catalog.delete(PDFName.of('Outlines'));
+    } else {
+      const outlinesDict = pdfDoc.context.obj({
+        Type: PDFName.of('Outlines'),
+        Count: PDFNumber.of(validEntries.length),
+      });
+      const outlinesRef = pdfDoc.context.register(outlinesDict);
+
+      const itemDicts = validEntries.map((entry) => {
+        const page = pages[entry.pageNumber - 1];
+        const dest = pdfDoc.context.obj([page.ref, PDFName.of('Fit')]);
+        return pdfDoc.context.obj({
+          Title: encodePdfTextObject(entry.title),
+          Parent: outlinesRef,
+          Dest: dest,
+        });
+      });
+      const itemRefs = itemDicts.map((d) => pdfDoc.context.register(d));
+
+      for (let i = 0; i < itemDicts.length; i++) {
+        if (i > 0) itemDicts[i].set(PDFName.of('Prev'), itemRefs[i - 1]);
+        if (i < itemDicts.length - 1) itemDicts[i].set(PDFName.of('Next'), itemRefs[i + 1]);
+      }
+
+      outlinesDict.set(PDFName.of('First'), itemRefs[0]);
+      outlinesDict.set(PDFName.of('Last'), itemRefs[itemRefs.length - 1]);
+      pdfDoc.catalog.set(PDFName.of('Outlines'), outlinesRef);
     }
   }
 

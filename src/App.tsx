@@ -2,18 +2,40 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import {
   AlertCircle,
+  BookMarked,
+  Bookmark,
+  ChevronLeft,
+  ChevronRight,
   ChevronsDown,
   Copy,
+  Crop,
   EyeOff,
+  FileSignature,
   FileText,
+  FolderTree,
+  GitCompareArrows,
+  Grid,
+  Hand,
   Highlighter,
+  Info,
+  Layers,
+  Lock,
+  Maximize,
+  MessageSquarePlus,
+  MousePointer2,
+  Paperclip,
   Pause,
   Play,
   Plus,
+  RotateCw,
+  Search,
   StickyNote,
   Strikethrough,
+  Type,
   Underline,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import {
   DEFAULT_SETTINGS,
@@ -74,7 +96,7 @@ import {
   getCachedSystemFonts,
   registerUploadedFontFile,
 } from './services/systemFontService';
-import { TitleBar } from './components/TitleBar';
+import { TitleBar, type MenuGroup } from './components/TitleBar';
 import { MainToolbar } from './components/MainToolbar';
 import { LeftSidebar } from './components/LeftSidebar';
 import { PdfPageView } from './components/PdfPageView';
@@ -92,8 +114,9 @@ import {
   ConfirmCloseModal,
   PageToolsModal,
   PasswordModal,
-  SettingsModal,
 } from './components/Modals';
+import { PreferencesModal } from './components/PreferencesModal';
+import { getPageGapClass, mergeReaderSettings } from './utils/settingsUtils';
 
 import {
   BUILD_KIT_MANIFEST,
@@ -176,7 +199,16 @@ export default function App() {
   const [showSignatureModal, setShowSignatureModal] = useState(false);
   const [showCompareModal, setShowCompareModal] = useState(false);
   const [pageToolsInitialTab, setPageToolsInitialTab] = useState<
-    'organize' | 'crop' | 'merge' | 'split' | 'create' | 'watermark' | 'privacy' | 'security' | null
+    | 'organize'
+    | 'crop'
+    | 'merge'
+    | 'split'
+    | 'create'
+    | 'watermark'
+    | 'privacy'
+    | 'metadata'
+    | 'security'
+    | null
   >(null);
   const [passwordPrompt, setPasswordPrompt] = useState<{
     fileName: string;
@@ -185,6 +217,7 @@ export default function App() {
     incorrect: boolean;
   } | null>(null);
   const [confirmCloseTabId, setConfirmCloseTabId] = useState<string | null>(null);
+  const [pendingExternalUrl, setPendingExternalUrl] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [selectionFloatingText, setSelectionFloatingText] = useState<string>('');
@@ -227,7 +260,16 @@ export default function App() {
 
   // Load settings, detect installed OS fonts silently, & subscribe to desktop window events
   useEffect(() => {
-    loadPersistedSettings().then((loaded) => setSettings(loaded));
+    loadPersistedSettings().then((loaded) => {
+      setSettings(loaded);
+      setActiveTool(loaded.defaultTool);
+      setAutoScrollSpeed(loaded.autoScrollDefaultSpeed);
+      setAnnotationColor(loaded.defaultHighlightColor);
+      setAnnotationOpacity(loaded.defaultAnnotationOpacity);
+      setAnnotationStroke(loaded.defaultStrokeWidth);
+      setAnnotationFontFamily(loaded.defaultAnnotationFontFamily);
+      setAnnotationFontSize(loaded.defaultAnnotationFontSize);
+    });
     detectInstalledFonts({ interactive: false }).then((res) => {
       if (res.fonts.length > 0) setSystemFonts(res.fonts);
     });
@@ -420,15 +462,18 @@ export default function App() {
         setActiveTabId(id);
         setPasswordPrompt(null);
 
-        const updatedRecents = recordRecentFile({
-          id,
-          fileName,
-          filePath: options?.filePath,
-          pageCount: loaded.pageCount,
-          lastPage: startPage,
-          fileSize: bytes.byteLength,
-          lastOpenedAt: new Date().toISOString(),
-        });
+        const updatedRecents = recordRecentFile(
+          {
+            id,
+            fileName,
+            filePath: options?.filePath,
+            pageCount: loaded.pageCount,
+            lastPage: startPage,
+            fileSize: bytes.byteLength,
+            lastOpenedAt: new Date().toISOString(),
+          },
+          settings.maxRecentFiles
+        );
         setRecentFiles(updatedRecents);
       } catch (err: any) {
         if (err instanceof PdfPasswordRequiredError) {
@@ -676,13 +721,13 @@ export default function App() {
   const requestCloseTab = useCallback(
     (tabId: string) => {
       const target = tabs.find((t) => t.id === tabId);
-      if (target?.dirty) {
+      if (target?.dirty && settings.confirmOnCloseDirty) {
         setConfirmCloseTabId(tabId);
       } else {
         closeTabImmediately(tabId);
       }
     },
-    [tabs, closeTabImmediately]
+    [tabs, closeTabImmediately, settings.confirmOnCloseDirty]
   );
 
   // Search computation
@@ -872,16 +917,16 @@ export default function App() {
         width: 0.32,
         height: 0.09,
         imageDataUrl: dataUrl,
-        author: 'RJSP User',
+        author: settings.defaultAuthorName,
         createdAt: new Date().toISOString(),
       };
       commitAddAnnotation(ann);
       setActiveTool('select');
-      setShowAnnotationBar(true);
+      if (settings.autoOpenAnnotationBar) setShowAnnotationBar(true);
       setSelectedAnnotationId(id);
       showNotice('Signature placed — drag or resize corner handle to adjust');
     },
-    [activeDoc, commitAddAnnotation, showNotice]
+    [activeDoc, commitAddAnnotation, showNotice, settings.defaultAuthorName, settings.autoOpenAnnotationBar]
   );
 
   const handleInsertStamp = useCallback(
@@ -907,16 +952,16 @@ export default function App() {
         height: 0.08,
         stampLabel: label.toUpperCase(),
         stampSubtext: includeDate ? `RJSP Reader · ${today}` : undefined,
-        author: 'RJSP User',
+        author: settings.defaultAuthorName,
         createdAt: new Date().toISOString(),
       };
       commitAddAnnotation(ann);
       setActiveTool('select');
-      setShowAnnotationBar(true);
+      if (settings.autoOpenAnnotationBar) setShowAnnotationBar(true);
       setSelectedAnnotationId(id);
       showNotice(`Placed ${label.toUpperCase()} stamp — drag or resize to adjust`);
     },
-    [activeDoc, annotationFontFamily, commitAddAnnotation, showNotice]
+    [activeDoc, annotationFontFamily, commitAddAnnotation, showNotice, settings.defaultAuthorName, settings.autoOpenAnnotationBar]
   );
 
   const handleInsertImage = useCallback(
@@ -946,16 +991,16 @@ export default function App() {
         height: normH,
         imageDataUrl: dataUrl,
         text: 'Inserted image',
-        author: 'RJSP User',
+        author: settings.defaultAuthorName,
         createdAt: new Date().toISOString(),
       };
       commitAddAnnotation(ann);
       setActiveTool('select');
-      setShowAnnotationBar(true);
+      if (settings.autoOpenAnnotationBar) setShowAnnotationBar(true);
       setSelectedAnnotationId(id);
       showNotice(`Placed image on page ${activeDoc.currentPage} — drag or resize corners`);
     },
-    [activeDoc, annotationOpacity, commitAddAnnotation, showNotice]
+    [activeDoc, annotationOpacity, commitAddAnnotation, showNotice, settings.defaultAuthorName, settings.autoOpenAnnotationBar]
   );
 
   const handleImportAnnotations = useCallback(
@@ -1256,7 +1301,7 @@ export default function App() {
               width: 0.035,
               height: 0.035,
               text: selectionFloatingText.slice(0, 200),
-              author: 'RJSP User',
+              author: settings.defaultAuthorName,
               createdAt: new Date().toISOString(),
             }
           : {
@@ -1272,7 +1317,7 @@ export default function App() {
               height: bounds.height,
               rects: selectionSnap.rects,
               text: type === 'redact' ? 'Redacted text' : selectionFloatingText.slice(0, 140),
-              author: 'RJSP User',
+              author: settings.defaultAuthorName,
               createdAt: new Date().toISOString(),
             };
 
@@ -1358,12 +1403,38 @@ export default function App() {
     }
   };
 
+  const applyAnnotationDefaults = (next: ReaderSettings) => {
+    setAnnotationColor(next.defaultHighlightColor);
+    setAnnotationOpacity(next.defaultAnnotationOpacity);
+    setAnnotationStroke(next.defaultStrokeWidth);
+    setAnnotationFontFamily(next.defaultAnnotationFontFamily);
+    setAnnotationFontSize(next.defaultAnnotationFontSize);
+    setAutoScrollSpeed(next.autoScrollDefaultSpeed);
+  };
+
   const updateSettings = (patch: Partial<ReaderSettings>) => {
     setSettings((prev) => {
-      const next = { ...prev, ...patch };
+      const next = mergeReaderSettings(prev, patch);
       savePersistedSettings(next);
+      if ('defaultHighlightColor' in patch) setAnnotationColor(next.defaultHighlightColor);
+      if ('defaultAnnotationOpacity' in patch) setAnnotationOpacity(next.defaultAnnotationOpacity);
+      if ('defaultStrokeWidth' in patch) setAnnotationStroke(next.defaultStrokeWidth);
+      if ('defaultAnnotationFontFamily' in patch)
+        setAnnotationFontFamily(next.defaultAnnotationFontFamily);
+      if ('defaultAnnotationFontSize' in patch)
+        setAnnotationFontSize(next.defaultAnnotationFontSize);
+      if ('autoScrollDefaultSpeed' in patch) setAutoScrollSpeed(next.autoScrollDefaultSpeed);
+      if ('defaultTool' in patch) setActiveTool(next.defaultTool);
       return next;
     });
+  };
+
+  const replaceAllSettings = (next: ReaderSettings) => {
+    const clean = mergeReaderSettings(DEFAULT_SETTINGS, next);
+    setSettings(clean);
+    savePersistedSettings(clean);
+    applyAnnotationDefaults(clean);
+    setActiveTool(clean.defaultTool);
   };
 
   const cyclePageFilter = () => {
@@ -1616,11 +1687,26 @@ export default function App() {
         run: () => setPageToolsInitialTab('privacy'),
       },
       {
+        id: 'edit-metadata',
+        label: 'Edit PDF Metadata & Outline Bookmarks',
+        category: 'File',
+        keywords: 'metadata title author subject keywords outline bookmarks toc',
+        disabled: !activeDoc || Boolean(activeDoc.error),
+        run: () => setPageToolsInitialTab('metadata'),
+      },
+      {
         id: 'protect-pdf',
         label: 'Password Protect & Encrypt PDF',
         category: 'Privacy',
         keywords: 'password encrypt lock permissions security rc4',
         disabled: !activeDoc || Boolean(activeDoc.error),
+        run: () => setPageToolsInitialTab('security'),
+      },
+      {
+        id: 'unlock-pdf',
+        label: 'Unlock / Remove PDF Password',
+        category: 'Privacy',
+        keywords: 'unlock decrypt remove password security rc4',
         run: () => setPageToolsInitialTab('security'),
       },
       {
@@ -1716,6 +1802,264 @@ export default function App() {
     ]
   );
 
+  const acrobatMenus: MenuGroup[] = useMemo(
+    () => [
+      {
+        id: 'file',
+        label: 'File',
+        items: [
+          { label: 'Open PDF...', shortcut: 'Ctrl+O', onSelect: handleTriggerOpenFile },
+          {
+            label: 'Create PDF from Files...',
+            onSelect: () => setPageToolsInitialTab('create'),
+          },
+          {
+            label: 'Save',
+            shortcut: 'Ctrl+S',
+            disabled: !activeDoc || Boolean(activeDoc.error),
+            onSelect: () => activeDoc && saveDocument(activeDoc, false),
+            separatorBefore: true,
+          },
+          {
+            label: 'Save As...',
+            shortcut: 'Ctrl+Shift+S',
+            disabled: !activeDoc || Boolean(activeDoc.error),
+            onSelect: () => activeDoc && saveDocument(activeDoc, true),
+          },
+          {
+            label: 'Print...',
+            shortcut: 'Ctrl+P',
+            disabled: !activeDoc || Boolean(activeDoc.error),
+            onSelect: () => desktopBridge.printCurrentView(),
+          },
+          {
+            label: 'Document Properties & Outline...',
+            disabled: !activeDoc || Boolean(activeDoc.error),
+            onSelect: () => setPageToolsInitialTab('metadata'),
+            separatorBefore: true,
+          },
+          {
+            label: 'Export Text (.txt)',
+            disabled: !activeDoc || Boolean(activeDoc.error),
+            onSelect: () => handleExportDocumentText('txt'),
+          },
+          {
+            label: 'Export Markdown (.md)',
+            disabled: !activeDoc || Boolean(activeDoc.error),
+            onSelect: () => handleExportDocumentText('md'),
+          },
+          {
+            label: 'Close Tab',
+            disabled: !activeDoc,
+            onSelect: () => activeDoc && requestCloseTab(activeDoc.id),
+            separatorBefore: true,
+          },
+        ],
+      },
+      {
+        id: 'edit',
+        label: 'Edit',
+        items: [
+          {
+            label: 'Undo Annotation',
+            shortcut: 'Ctrl+Z',
+            disabled: activeHistory.past.length === 0,
+            onSelect: handleUndo,
+          },
+          {
+            label: 'Redo Annotation',
+            shortcut: 'Ctrl+Y',
+            disabled: activeHistory.future.length === 0,
+            onSelect: handleRedo,
+          },
+          {
+            label: 'Find in Document...',
+            shortcut: 'Ctrl+F',
+            disabled: !activeDoc || Boolean(activeDoc.error),
+            onSelect: () => setShowSearchBar(true),
+            separatorBefore: true,
+          },
+          {
+            label: 'Command Palette...',
+            shortcut: 'Ctrl+K',
+            onSelect: () => setShowCommandPalette(true),
+          },
+          {
+            label: 'Preferences & Shortcuts...',
+            onSelect: () => setShowSettingsModal(true),
+            separatorBefore: true,
+          },
+        ],
+      },
+      {
+        id: 'view',
+        label: 'View',
+        items: [
+          {
+            label: 'Zoom In',
+            shortcut: 'Ctrl++',
+            disabled: !activeDoc || Boolean(activeDoc.error),
+            onSelect: () => stepZoomActive('in'),
+          },
+          {
+            label: 'Zoom Out',
+            shortcut: 'Ctrl+-',
+            disabled: !activeDoc || Boolean(activeDoc.error),
+            onSelect: () => stepZoomActive('out'),
+          },
+          {
+            label: 'Fit Page',
+            shortcut: 'Ctrl+0',
+            disabled: !activeDoc || Boolean(activeDoc.error),
+            onSelect: () => setZoomForActive(1, 'fit-page'),
+          },
+          {
+            label: 'Fit Width',
+            shortcut: 'Ctrl+2',
+            disabled: !activeDoc || Boolean(activeDoc.error),
+            onSelect: () => setZoomForActive(1, 'fit-width'),
+          },
+          {
+            label: 'Continuous Scrolling',
+            disabled: !activeDoc || Boolean(activeDoc.error),
+            onSelect: () =>
+              activeDoc &&
+              setTabs((prev) =>
+                prev.map((t) => (t.id === activeDoc.id ? { ...t, viewMode: 'continuous' } : t))
+              ),
+            separatorBefore: true,
+          },
+          {
+            label: 'Single Page View',
+            disabled: !activeDoc || Boolean(activeDoc.error),
+            onSelect: () =>
+              activeDoc &&
+              setTabs((prev) =>
+                prev.map((t) => (t.id === activeDoc.id ? { ...t, viewMode: 'single' } : t))
+              ),
+          },
+          {
+            label: 'Two-Page Spread',
+            disabled: !activeDoc || Boolean(activeDoc.error),
+            onSelect: () =>
+              activeDoc &&
+              setTabs((prev) =>
+                prev.map((t) => (t.id === activeDoc.id ? { ...t, viewMode: 'two-page' } : t))
+              ),
+          },
+          {
+            label: 'Cycle Reading Tint (Standard / Invert / Sepia)',
+            disabled: !activeDoc || Boolean(activeDoc.error),
+            onSelect: cyclePageFilter,
+            separatorBefore: true,
+          },
+          {
+            label: 'Presentation Slideshow',
+            shortcut: 'F5',
+            disabled: !activeDoc || Boolean(activeDoc.error),
+            onSelect: () => setIsPresenting(true),
+          },
+          {
+            label: isFullScreen ? 'Exit Full Screen' : 'Enter Full Screen',
+            shortcut: 'F11',
+            onSelect: () => {
+              const next = !isFullScreen;
+              setIsFullScreen(next);
+              desktopBridge.setFullScreen(next);
+            },
+          },
+        ],
+      },
+      {
+        id: 'tools',
+        label: 'Tools',
+        items: [
+          {
+            label: 'Organize & Compress Pages...',
+            disabled: !activeDoc || Boolean(activeDoc.error),
+            onSelect: () => setPageToolsInitialTab('organize'),
+          },
+          {
+            label: 'Crop Pages...',
+            disabled: !activeDoc || Boolean(activeDoc.error),
+            onSelect: () => setPageToolsInitialTab('crop'),
+          },
+          {
+            label: 'Split / Extract Pages...',
+            disabled: !activeDoc || Boolean(activeDoc.error),
+            onSelect: () => setPageToolsInitialTab('split'),
+          },
+          {
+            label: 'Merge PDFs...',
+            onSelect: () => setPageToolsInitialTab('merge'),
+          },
+          {
+            label: 'Watermark, Header & Page Numbers...',
+            disabled: !activeDoc || Boolean(activeDoc.error),
+            onSelect: () => setPageToolsInitialTab('watermark'),
+            separatorBefore: true,
+          },
+          {
+            label: 'Compare PDFs (Side-by-Side & Pixel Diff)...',
+            onSelect: () => setShowCompareModal(true),
+          },
+          {
+            label: 'Metadata & Outline Bookmarks...',
+            disabled: !activeDoc || Boolean(activeDoc.error),
+            onSelect: () => setPageToolsInitialTab('metadata'),
+          },
+          {
+            label: 'Protect / Unlock Password...',
+            onSelect: () => setPageToolsInitialTab('security'),
+            separatorBefore: true,
+          },
+          {
+            label: 'Sanitize, Redact & Flatten...',
+            disabled: !activeDoc || Boolean(activeDoc.error),
+            onSelect: () => setPageToolsInitialTab('privacy'),
+          },
+          {
+            label: 'Detect Installed Computer Fonts',
+            onSelect: () => {
+              void handleDetectSystemFonts();
+            },
+            separatorBefore: true,
+          },
+        ],
+      },
+      {
+        id: 'help',
+        label: 'Help',
+        items: [
+          {
+            label: 'Command Palette',
+            shortcut: 'Ctrl+K',
+            onSelect: () => setShowCommandPalette(true),
+          },
+          {
+            label: 'Keyboard Shortcuts & About...',
+            onSelect: () => setShowSettingsModal(true),
+          },
+        ],
+      },
+    ],
+    [
+      activeDoc,
+      activeHistory.past.length,
+      activeHistory.future.length,
+      isFullScreen,
+      handleTriggerOpenFile,
+      handleExportDocumentText,
+      handleUndo,
+      handleRedo,
+      handleDetectSystemFonts,
+      saveDocument,
+      stepZoomActive,
+      setZoomForActive,
+      cyclePageFilter,
+    ]
+  );
+
   return (
     <div
       onDragOver={(e) => {
@@ -1724,7 +2068,10 @@ export default function App() {
       }}
       onDragLeave={() => setDragOver(false)}
       onDrop={handleDrop}
-      className="relative flex h-screen w-screen flex-col overflow-hidden bg-[#f1f3f6] text-slate-900 dark:bg-[#181a1f] dark:text-[#e6e8ec]"
+      style={{ fontSize: settings.uiFontScale === 100 ? undefined : `${settings.uiFontScale}%` }}
+      className={`relative flex h-screen w-screen flex-col overflow-hidden bg-[#ececec] text-[#1f1f1f] dark:bg-[#1e1e1e] dark:text-[#ebebeb] ${
+        settings.uiDensity === 'compact' ? 'ui-density-compact' : ''
+      } ${settings.highContrastUi ? 'ui-high-contrast' : ''}`}
     >
       <input
         ref={fileInputRef}
@@ -1735,7 +2082,7 @@ export default function App() {
         className="hidden"
       />
 
-      {/* Top Window Title Bar */}
+      {/* Top Window Title Bar with Acrobat-style Menu Bar */}
       {!isFullScreen && (
         <TitleBar
           activeDoc={activeDoc}
@@ -1746,6 +2093,7 @@ export default function App() {
           windowState={windowState}
           theme={settings.theme}
           resolvedDark={resolvedDark}
+          menus={acrobatMenus}
           onCycleTheme={() => {
             const order: ReaderSettings['theme'][] = ['dark', 'light', 'system'];
             const next = order[(order.indexOf(settings.theme) + 1) % order.length];
@@ -1762,7 +2110,7 @@ export default function App() {
       {/* Document Tab Strip */}
       {tabs.length > 0 && !isFullScreen && (
         <div
-          className="no-print flex h-8 shrink-0 items-center gap-1 overflow-x-auto border-b border-slate-200 bg-slate-200/70 px-2 dark:border-[#2d323d] dark:bg-[#17191e]"
+          className="no-print flex h-8 shrink-0 items-center gap-1 overflow-x-auto border-b border-[#d4d4d4] bg-[#e6e6e6] px-2 dark:border-[#3c3c3c] dark:bg-[#232323]"
           role="tablist"
           aria-label="Open PDF Documents"
         >
@@ -1773,10 +2121,10 @@ export default function App() {
                 key={tab.id}
                 role="tab"
                 aria-selected={isActive}
-                className={`group flex h-6.5 max-w-[220px] shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs transition-colors ${
+                className={`group flex h-6.5 max-w-[220px] shrink-0 items-center gap-1.5 rounded-t-md border-b-2 px-2.5 text-xs transition-colors ${
                   isActive
-                    ? 'bg-white font-medium text-slate-900 shadow-xs dark:bg-[#252932] dark:text-white'
-                    : 'text-slate-600 hover:bg-slate-200 dark:text-[#9ca3af] dark:hover:bg-[#21242c]'
+                    ? 'border-[var(--accent-color)] bg-white font-medium text-[#111111] shadow-xs dark:bg-[#323232] dark:text-white'
+                    : 'border-transparent text-[#555555] hover:bg-[#dcdcdc] dark:text-[#a8a8a8] dark:hover:bg-[#2c2c2c]'
                 }`}
               >
                 <button
@@ -1973,6 +2321,7 @@ export default function App() {
           pageNumber={activeDoc.currentPage}
           pageCount={activeDoc.pageCount}
           pageText={activePageText}
+          defaultRate={settings.readAloudRate}
           onAdvancePage={goToPage}
           onClose={() => setShowReadAloud(false)}
         />
@@ -2029,8 +2378,141 @@ export default function App() {
         </div>
       )}
 
-      {/* Main Split Workspace */}
+      {/* Main Split Workspace (Adobe Acrobat 3-Column Layout with Vertical Tool Rails) */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
+        {/* Acrobat Far-Left Vertical Quick-Tools Rail */}
+        {activeDoc && !isFullScreen && !activeDoc.error && settings.showLeftToolRail && (
+          <nav
+            aria-label="Quick PDF Tools"
+            data-testid="acrobat-left-rail"
+            className="no-print flex w-11 shrink-0 flex-col items-center gap-1 overflow-y-auto border-r border-[#d4d4d4] bg-[#f4f4f4] py-2 dark:border-[#3c3c3c] dark:bg-[#262626]"
+          >
+            {[
+              {
+                id: 'select',
+                title: 'Select Tool',
+                icon: MousePointer2,
+                active: activeTool === 'select',
+                onClick: () => setActiveTool('select'),
+              },
+              {
+                id: 'hand',
+                title: 'Hand Pan Tool (Space)',
+                icon: Hand,
+                active: activeTool === 'hand',
+                onClick: () => setActiveTool('hand'),
+              },
+              {
+                id: 'comment',
+                title: 'Comment & Annotate',
+                icon: MessageSquarePlus,
+                active: showAnnotationBar,
+                onClick: () => setShowAnnotationBar((s) => !s),
+                dividerBefore: true,
+              },
+              {
+                id: 'text',
+                title: 'Add Rich Text Box',
+                icon: Type,
+                active: activeTool === 'text',
+                onClick: () => {
+                  setShowAnnotationBar(true);
+                  setActiveTool('text');
+                },
+              },
+              {
+                id: 'highlight',
+                title: 'Highlight Text',
+                icon: Highlighter,
+                active: activeTool === 'highlight',
+                onClick: () => {
+                  setShowAnnotationBar(true);
+                  setActiveTool('highlight');
+                },
+              },
+              {
+                id: 'sign',
+                title: 'Fill & Sign',
+                icon: FileSignature,
+                active: showSignatureModal,
+                onClick: () => setShowSignatureModal(true),
+              },
+              {
+                id: 'redact',
+                title: 'Mark for Redaction',
+                icon: EyeOff,
+                active: activeTool === 'redact',
+                onClick: () => {
+                  setShowAnnotationBar(true);
+                  setActiveTool('redact');
+                },
+              },
+              {
+                id: 'crop',
+                title: 'Crop Pages',
+                icon: Crop,
+                active: pageToolsInitialTab === 'crop',
+                onClick: () => setPageToolsInitialTab('crop'),
+                dividerBefore: true,
+              },
+              {
+                id: 'organize',
+                title: 'Organize & Compress Pages',
+                icon: Layers,
+                active: pageToolsInitialTab === 'organize',
+                onClick: () => setPageToolsInitialTab('organize'),
+              },
+              {
+                id: 'compare',
+                title: 'Compare PDFs (Side-by-Side & Pixel Diff)',
+                icon: GitCompareArrows,
+                active: showCompareModal,
+                onClick: () => setShowCompareModal(true),
+              },
+              {
+                id: 'metadata',
+                title: 'Edit Metadata & Outline Bookmarks',
+                icon: BookMarked,
+                active: pageToolsInitialTab === 'metadata',
+                onClick: () => setPageToolsInitialTab('metadata'),
+              },
+              {
+                id: 'security',
+                title: 'Protect & Unlock PDF',
+                icon: Lock,
+                active: pageToolsInitialTab === 'security',
+                onClick: () => setPageToolsInitialTab('security'),
+              },
+            ].map((tool) => {
+              const Icon = tool.icon;
+              return (
+                <React.Fragment key={tool.id}>
+                  {tool.dividerBefore && (
+                    <div className="my-1 h-px w-6 bg-[#d4d4d4] dark:bg-[#3e3e3e]" />
+                  )}
+                  <button
+                    type="button"
+                    title={tool.title}
+                    aria-label={tool.title}
+                    aria-pressed={tool.active}
+                    onClick={tool.onClick}
+                    className={`relative flex h-8 w-8 shrink-0 items-center justify-center rounded-md transition-all duration-150 active:scale-95 cursor-pointer ${
+                      tool.active
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent-color)]'
+                        : 'text-[#525252] hover:bg-[#e2e2e2] hover:text-[#111111] dark:text-[#b4b4b4] dark:hover:bg-[#363636] dark:hover:text-white'
+                    }`}
+                  >
+                    {tool.active && (
+                      <span className="absolute top-1.5 bottom-1.5 -left-[6px] w-[3px] rounded-r bg-[var(--accent-color)]" />
+                    )}
+                    <Icon className="h-4 w-4" />
+                  </button>
+                </React.Fragment>
+              );
+            })}
+          </nav>
+        )}
+
         {/* Left Navigation Sidebar */}
         {activeDoc && showLeftSidebar && !isFullScreen && !activeDoc.error && (
           <LeftSidebar
@@ -2159,7 +2641,7 @@ export default function App() {
             }}
             onClick={() => setSelectedAnnotationId(null)}
             data-testid="pdf-viewport"
-            className={`print-only-container relative flex-1 overflow-auto bg-[#e2e5eb] p-6 dark:bg-[#14161a] ${
+            className={`print-only-container relative flex-1 overflow-auto bg-[#e3e3e3] p-6 pb-20 dark:bg-[#1e1e1e] ${
               isPanning
                 ? 'cursor-grabbing select-none'
                 : activeTool === 'hand' || spacePanning
@@ -2180,20 +2662,33 @@ export default function App() {
                 }}
               >
                 <div
-                  className="absolute inset-x-0 top-0 bg-slate-950/20 dark:bg-black/35"
-                  style={{ height: Math.max(0, rulerOverlay.y - rulerOverlay.top - 18) }}
+                  className="absolute inset-x-0 top-0"
+                  style={{
+                    height: Math.max(
+                      0,
+                      rulerOverlay.y - rulerOverlay.top - settings.readingRulerHeight / 2
+                    ),
+                    backgroundColor: `rgba(0,0,0,${settings.readingRulerOpacity})`,
+                  }}
                 />
                 <div
                   className="absolute inset-x-0 border-y border-[var(--accent-color)]/70 bg-[var(--accent-color)]/10"
                   style={{
-                    top: Math.max(0, rulerOverlay.y - rulerOverlay.top - 18),
-                    height: 36,
+                    top: Math.max(
+                      0,
+                      rulerOverlay.y - rulerOverlay.top - settings.readingRulerHeight / 2
+                    ),
+                    height: settings.readingRulerHeight,
                   }}
                 />
                 <div
-                  className="absolute inset-x-0 bottom-0 bg-slate-950/20 dark:bg-black/35"
+                  className="absolute inset-x-0 bottom-0"
                   style={{
-                    top: Math.min(rulerOverlay.height, rulerOverlay.y - rulerOverlay.top + 18),
+                    top: Math.min(
+                      rulerOverlay.height,
+                      rulerOverlay.y - rulerOverlay.top + settings.readingRulerHeight / 2
+                    ),
+                    backgroundColor: `rgba(0,0,0,${settings.readingRulerOpacity})`,
                   }}
                 />
               </div>
@@ -2271,10 +2766,10 @@ export default function App() {
               </div>
             )}
 
-            <div className="mx-auto flex min-h-full w-fit flex-col items-center gap-5">
+            <div className={`mx-auto flex min-h-full w-fit flex-col items-center ${getPageGapClass(settings.pageGap)}`}>
               {activeProxy &&
                 pageRows.map((row, rIdx) => (
-                  <div key={`row-${rIdx}-${row.join('-')}`} className="flex items-start gap-5">
+                  <div key={`row-${rIdx}-${row.join('-')}`} className={`flex items-start ${getPageGapClass(settings.pageGap)}`}>
                     {row.map((pageNum) => {
                       const dim = activeDoc.pageDimensions[pageNum - 1] ?? {
                         width: 612,
@@ -2322,12 +2817,128 @@ export default function App() {
                           onUpdateAnnotation={commitUpdateAnnotation}
                           onDeleteAnnotation={commitDeleteAnnotation}
                           onNavigatePage={goToPage}
+                          defaultAuthorName={settings.defaultAuthorName}
+                          showPageShadows={settings.showPageShadows}
+                          showPageGrid={settings.showPageGrid}
+                          warnExternalLinks={settings.warnExternalLinks}
+                          onRequestExternalLink={(url) => setPendingExternalUrl(url)}
                         />
                       );
                     })}
                   </div>
                 ))}
             </div>
+            {/* Adobe Acrobat-style Floating Bottom-Center Reader HUD */}
+            {!isFullScreen && settings.showFloatingHud && (
+              <div
+                data-testid="acrobat-floating-hud"
+                onClick={(e) => e.stopPropagation()}
+                className="no-print sticky bottom-3 z-25 mx-auto mt-6 flex w-fit items-center gap-1 rounded-full border border-[#c8c8c8] bg-white/95 px-2.5 py-1 text-[11px] text-[#222222] shadow-2xl backdrop-blur-sm dark:border-[#474747] dark:bg-[#2b2b2b]/95 dark:text-[#e6e6e6]"
+              >
+                <button
+                  type="button"
+                  title="Select Tool"
+                  aria-label="HUD Select Tool"
+                  onClick={() => setActiveTool('select')}
+                  className={`rounded-full p-1.5 transition-colors cursor-pointer ${
+                    activeTool === 'select'
+                      ? 'bg-[var(--accent-color)] text-white'
+                      : 'text-[#555555] hover:bg-[#e5e5e5] dark:text-[#bcbcbc] dark:hover:bg-[#3d3d3d]'
+                  }`}
+                >
+                  <MousePointer2 className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  title="Hand Pan Tool"
+                  aria-label="HUD Hand Pan Tool"
+                  onClick={() => setActiveTool('hand')}
+                  className={`rounded-full p-1.5 transition-colors cursor-pointer ${
+                    activeTool === 'hand'
+                      ? 'bg-[var(--accent-color)] text-white'
+                      : 'text-[#555555] hover:bg-[#e5e5e5] dark:text-[#bcbcbc] dark:hover:bg-[#3d3d3d]'
+                  }`}
+                >
+                  <Hand className="h-3.5 w-3.5" />
+                </button>
+                <div className="mx-1 h-4 w-px bg-[#d6d6d6] dark:bg-[#464646]" />
+                <button
+                  type="button"
+                  disabled={activeDoc.currentPage <= 1}
+                  onClick={() => goToPage(activeDoc.currentPage - 1)}
+                  aria-label="HUD Previous Page"
+                  className="rounded-full p-1 hover:bg-[#e5e5e5] disabled:opacity-35 dark:hover:bg-[#3d3d3d] cursor-pointer"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </button>
+                <span className="min-w-[44px] text-center font-mono-tabular font-medium">
+                  {activeDoc.currentPage} / {activeDoc.pageCount}
+                </span>
+                <button
+                  type="button"
+                  disabled={activeDoc.currentPage >= activeDoc.pageCount}
+                  onClick={() => goToPage(activeDoc.currentPage + 1)}
+                  aria-label="HUD Next Page"
+                  className="rounded-full p-1 hover:bg-[#e5e5e5] disabled:opacity-35 dark:hover:bg-[#3d3d3d] cursor-pointer"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+                <div className="mx-1 h-4 w-px bg-[#d6d6d6] dark:bg-[#464646]" />
+                <button
+                  type="button"
+                  onClick={() => stepZoomActive('out')}
+                  aria-label="HUD Zoom Out"
+                  className="rounded-full p-1 hover:bg-[#e5e5e5] dark:hover:bg-[#3d3d3d] cursor-pointer"
+                >
+                  <ZoomOut className="h-3.5 w-3.5" />
+                </button>
+                <span className="w-10 text-center font-mono-tabular font-medium">
+                  {Math.round(activeDoc.zoom * 100)}%
+                </span>
+                <button
+                  type="button"
+                  onClick={() => stepZoomActive('in')}
+                  aria-label="HUD Zoom In"
+                  className="rounded-full p-1 hover:bg-[#e5e5e5] dark:hover:bg-[#3d3d3d] cursor-pointer"
+                >
+                  <ZoomIn className="h-3.5 w-3.5" />
+                </button>
+                <div className="mx-1 h-4 w-px bg-[#d6d6d6] dark:bg-[#464646]" />
+                <button
+                  type="button"
+                  title="Rotate Clockwise 90°"
+                  aria-label="HUD Rotate Clockwise"
+                  onClick={() => {
+                    const p = activeDoc.currentPage;
+                    const cur = activeDoc.pageRotations[p] ?? 0;
+                    const nextRot = (cur + 90) % 360;
+                    setTabs((prev) =>
+                      prev.map((t) =>
+                        t.id === activeDoc.id
+                          ? { ...t, dirty: true, pageRotations: { ...t.pageRotations, [p]: nextRot } }
+                          : t
+                      )
+                    );
+                  }}
+                  className="rounded-full p-1.5 hover:bg-[#e5e5e5] dark:hover:bg-[#3d3d3d] cursor-pointer"
+                >
+                  <RotateCw className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  title="Full Screen (F11)"
+                  aria-label="HUD Full Screen"
+                  onClick={() => {
+                    const next = !isFullScreen;
+                    setIsFullScreen(next);
+                    desktopBridge.setFullScreen(next);
+                  }}
+                  className="rounded-full p-1.5 hover:bg-[#e5e5e5] dark:hover:bg-[#3d3d3d] cursor-pointer"
+                >
+                  <Maximize className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
           </main>
         )}
 
@@ -2365,14 +2976,124 @@ export default function App() {
             }}
             onExportDocumentText={handleExportDocumentText}
             onOpenPageTools={() => setPageToolsInitialTab('organize')}
+            onOpenMetadataEditor={() => setPageToolsInitialTab('metadata')}
           />
+        )}
+
+        {/* Acrobat Far-Right Vertical Navigation Rail */}
+        {activeDoc && !isFullScreen && !activeDoc.error && settings.showRightNavRail && (
+          <nav
+            aria-label="Document Panels"
+            data-testid="acrobat-right-rail"
+            className="no-print flex w-10 shrink-0 flex-col items-center gap-1 border-l border-[#d4d4d4] bg-[#f4f4f4] py-2 dark:border-[#3c3c3c] dark:bg-[#262626]"
+          >
+            {[
+              {
+                id: 'thumbnails',
+                title: 'Page Thumbnails',
+                icon: Grid,
+                active: showLeftSidebar && sidebarTab === 'thumbnails',
+                onClick: () => {
+                  if (showLeftSidebar && sidebarTab === 'thumbnails') {
+                    setShowLeftSidebar(false);
+                  } else {
+                    setSidebarTab('thumbnails');
+                    setShowLeftSidebar(true);
+                  }
+                },
+              },
+              {
+                id: 'outline',
+                title: 'Outline & Table of Contents',
+                icon: FolderTree,
+                active: showLeftSidebar && sidebarTab === 'outline',
+                onClick: () => {
+                  if (showLeftSidebar && sidebarTab === 'outline') {
+                    setShowLeftSidebar(false);
+                  } else {
+                    setSidebarTab('outline');
+                    setShowLeftSidebar(true);
+                  }
+                },
+              },
+              {
+                id: 'bookmarks',
+                title: 'Custom Bookmarks',
+                icon: Bookmark,
+                active: showLeftSidebar && sidebarTab === 'bookmarks',
+                onClick: () => {
+                  if (showLeftSidebar && sidebarTab === 'bookmarks') {
+                    setShowLeftSidebar(false);
+                  } else {
+                    setSidebarTab('bookmarks');
+                    setShowLeftSidebar(true);
+                  }
+                },
+              },
+              {
+                id: 'attachments',
+                title: 'Embedded Attachments',
+                icon: Paperclip,
+                active: showLeftSidebar && sidebarTab === 'attachments',
+                onClick: () => {
+                  if (showLeftSidebar && sidebarTab === 'attachments') {
+                    setShowLeftSidebar(false);
+                  } else {
+                    setSidebarTab('attachments');
+                    setShowLeftSidebar(true);
+                  }
+                },
+              },
+              {
+                id: 'inspector',
+                title: 'Properties & Annotations Inspector',
+                icon: Info,
+                active: showRightPanel,
+                onClick: () => setShowRightPanel((s) => !s),
+                dividerBefore: true,
+              },
+              {
+                id: 'search',
+                title: 'Find in PDF (Ctrl+F)',
+                icon: Search,
+                active: showSearchBar,
+                onClick: () => setShowSearchBar((s) => !s),
+              },
+            ].map((item) => {
+              const Icon = item.icon;
+              return (
+                <React.Fragment key={item.id}>
+                  {item.dividerBefore && (
+                    <div className="my-1 h-px w-5 bg-[#d4d4d4] dark:bg-[#3e3e3e]" />
+                  )}
+                  <button
+                    type="button"
+                    title={item.title}
+                    aria-label={item.title}
+                    aria-pressed={item.active}
+                    onClick={item.onClick}
+                    className={`relative flex h-8 w-8 shrink-0 items-center justify-center rounded-md transition-all duration-150 active:scale-95 cursor-pointer ${
+                      item.active
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent-color)]'
+                        : 'text-[#525252] hover:bg-[#e2e2e2] hover:text-[#111111] dark:text-[#b4b4b4] dark:hover:bg-[#363636] dark:hover:text-white'
+                    }`}
+                  >
+                    {item.active && (
+                      <span className="absolute top-1.5 bottom-1.5 -right-[4px] w-[3px] rounded-l bg-[var(--accent-color)]" />
+                    )}
+                    <Icon className="h-4 w-4" />
+                  </button>
+                </React.Fragment>
+              );
+            })}
+          </nav>
         )}
       </div>
 
       {/* Bottom Status Bar */}
       {!isFullScreen && (
         <footer
-          className="no-print flex h-7 shrink-0 items-center justify-between border-t border-slate-200 bg-slate-100 px-3 text-[11px] text-slate-600 dark:border-[#2d323d] dark:bg-[#1a1d23] dark:text-[#9097a5]"
+          className="no-print flex h-7 shrink-0 items-center justify-between border-t border-[#d4d4d4] bg-[#f0f0f0] px-3 text-[11px] text-[#555555] dark:border-[#3c3c3c] dark:bg-[#262626] dark:text-[#a2a2a2]"
           data-testid="status-bar"
         >
           <div className="flex items-center gap-3 font-mono-tabular">
@@ -2441,13 +3162,53 @@ export default function App() {
       )}
 
       {showSettingsModal && (
-        <SettingsModal
+        <PreferencesModal
           settings={settings}
           appVersion={desktopBridge.appVersion}
           isDesktop={desktopBridge.isDesktop}
+          systemFonts={systemFonts}
           onUpdate={updateSettings}
+          onReplaceAll={replaceAllSettings}
           onClose={() => setShowSettingsModal(false)}
+          onNotice={showNotice}
         />
+      )}
+
+      {pendingExternalUrl && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-label="External Link Confirmation"
+        >
+          <div className="w-full max-w-md rounded-lg border border-[#c8c8c8] bg-white p-5 text-xs text-[#1f1f1f] shadow-2xl dark:border-[#444444] dark:bg-[#2b2b2b] dark:text-[#efefef]">
+            <h3 className="font-display text-sm font-semibold">Open External Link?</h3>
+            <p className="mt-2 text-[#555555] dark:text-[#b4b4b4]">
+              This PDF document is attempting to navigate to the following external address:
+            </p>
+            <div className="mt-2 break-all rounded border border-[#dcdcdc] bg-[#f4f4f4] px-2.5 py-2 font-mono-tabular text-[11px] dark:border-[#444444] dark:bg-[#1e1e1e]">
+              {pendingExternalUrl}
+            </div>
+            <div className="mt-4 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingExternalUrl(null)}
+                className="h-8 rounded border border-[#c8c8c8] px-3 text-xs font-medium hover:bg-[#e5e5e5] dark:border-[#484848] dark:hover:bg-[#383838] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <a
+                href={pendingExternalUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => setPendingExternalUrl(null)}
+                className="inline-flex h-8 items-center rounded bg-[var(--accent-color)] px-3 text-xs font-semibold text-white hover:brightness-110"
+              >
+                Open Link
+              </a>
+            </div>
+          </div>
+        </div>
       )}
 
       {passwordPrompt && (

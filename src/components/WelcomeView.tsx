@@ -48,7 +48,7 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
     >
       <div className="w-full max-w-4xl space-y-6">
         {/* Main Hero Action Area */}
-        <div className="flex flex-col justify-between gap-6 rounded-xl border border-slate-200 bg-white p-7 shadow-sm md:flex-row md:items-center dark:border-[#2e333e] dark:bg-[#22252d]">
+        <div className="flex flex-col justify-between gap-6 rounded-xl border border-slate-200 bg-white p-7 shadow-sm md:flex-row md:items-center dark:border-[#3e3e3e] dark:bg-[#22252d]">
           <div className="flex items-start gap-4">
             <img
               src="./icon.svg"
@@ -89,7 +89,7 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
               type="button"
               onClick={() => onOpenSample('manual')}
               data-testid="open-sample-manual-btn"
-              className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-slate-50 px-4 py-2 text-xs font-medium text-slate-800 transition-all duration-150 hover:bg-slate-100 active:scale-[0.97] dark:border-[#39404e] dark:bg-[#2a2e38] dark:text-[#e6e8ec] dark:hover:bg-[#323744] cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-slate-50 px-4 py-2 text-xs font-medium text-slate-800 transition-all duration-150 hover:bg-slate-100 active:scale-[0.97] dark:border-[#4a4a4a] dark:bg-[#2a2e38] dark:text-[#e6e8ec] dark:hover:bg-[#444444] cursor-pointer whitespace-nowrap"
             >
               <BookOpen className="h-4 w-4 text-[var(--accent-color)]" />
               Open Technical Manual
@@ -102,7 +102,7 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
           <button
             type="button"
             onClick={() => onOpenSample('report')}
-            className="flex flex-col items-start rounded-xl border border-slate-200 bg-white p-4 text-left transition-all duration-150 hover:border-slate-300 hover:bg-slate-50 active:scale-[0.98] dark:border-[#2e333e] dark:bg-[#22252d] dark:hover:border-[#404756] dark:hover:bg-[#272b34] cursor-pointer"
+            className="flex flex-col items-start rounded-xl border border-slate-200 bg-white p-4 text-left transition-all duration-150 hover:border-slate-300 hover:bg-slate-50 active:scale-[0.98] dark:border-[#3e3e3e] dark:bg-[#22252d] dark:hover:border-[#404756] dark:hover:bg-[#272b34] cursor-pointer"
           >
             <Layers className="mb-2.5 h-5 w-5 text-[var(--accent-color)]" />
             <span className="text-xs font-semibold text-slate-900 dark:text-[#f1f3f6]">
@@ -116,7 +116,7 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
           <button
             type="button"
             onClick={onOpenCreatePdf}
-            className="flex flex-col items-start rounded-xl border border-slate-200 bg-white p-4 text-left transition-all duration-150 hover:border-slate-300 hover:bg-slate-50 active:scale-[0.98] dark:border-[#2e333e] dark:bg-[#22252d] dark:hover:border-[#404756] dark:hover:bg-[#272b34] cursor-pointer"
+            className="flex flex-col items-start rounded-xl border border-slate-200 bg-white p-4 text-left transition-all duration-150 hover:border-slate-300 hover:bg-slate-50 active:scale-[0.98] dark:border-[#3e3e3e] dark:bg-[#22252d] dark:hover:border-[#404756] dark:hover:bg-[#272b34] cursor-pointer"
           >
             <FilePlus2 className="mb-2.5 h-5 w-5 text-[var(--accent-color)]" />
             <span className="text-xs font-semibold text-slate-900 dark:text-[#f1f3f6]">
@@ -130,7 +130,7 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
           <button
             type="button"
             onClick={onOpenPageTools}
-            className="flex flex-col items-start rounded-xl border border-slate-200 bg-white p-4 text-left transition-all duration-150 hover:border-slate-300 hover:bg-slate-50 active:scale-[0.98] dark:border-[#2e333e] dark:bg-[#22252d] dark:hover:border-[#404756] dark:hover:bg-[#272b34] cursor-pointer"
+            className="flex flex-col items-start rounded-xl border border-slate-200 bg-white p-4 text-left transition-all duration-150 hover:border-slate-300 hover:bg-slate-50 active:scale-[0.98] dark:border-[#3e3e3e] dark:bg-[#22252d] dark:hover:border-[#404756] dark:hover:bg-[#272b34] cursor-pointer"
           >
             <Wrench className="mb-2.5 h-5 w-5 text-[var(--accent-color)]" />
             <span className="text-xs font-semibold text-slate-900 dark:text-[#f1f3f6]">
@@ -162,7 +162,7 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
         </div>
 
         {/* Recent Files */}
-        <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-[#2e333e] dark:bg-[#22252d]">
+        <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-[#3e3e3e] dark:bg-[#22252d]">
           <div className="mb-3 flex items-center justify-between">
             <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-[#e6e8ec]">
               <Clock className="h-4 w-4 text-[var(--accent-color)]" />

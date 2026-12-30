@@ -7,8 +7,10 @@ import {
   compareDocumentPages,
   computeBoundingRect,
   computeFitScale,
+  computePixelDiffImageData,
   computeVisiblePageWindow,
   exportAnnotationsToMarkdown,
+  flattenOutlineNodes,
   formatCompareReportMarkdown,
   formatDocumentTextExport,
   formatFileSize,
@@ -19,6 +21,7 @@ import {
   sanitizeSafeExternalUrl,
   searchPagesText,
   stepZoom,
+  stripRjspStateMarker,
 } from './pdfUtils';
 
 test('zoom clamping respects 25% to 6400% range', () => {
@@ -286,5 +289,67 @@ test('compareDocumentPages classifies identical, modified, added-only, and remov
   assert.ok(md.includes('# PDF Comparison Report'));
   assert.ok(md.includes('**Page 2** (modified)'));
   assert.ok(md.includes('**Page 4** (added-only)'));
+});
+
+test('stripRjspStateMarker removes embedded RJSP state payload from subject', () => {
+  assert.equal(stripRjspStateMarker('Clean Title RJSP_STATE_V1:{"a":1}'), 'Clean Title');
+  assert.equal(stripRjspStateMarker('RJSP_STATE_V1:{"a":1}'), '');
+  assert.equal(stripRjspStateMarker('Plain subject'), 'Plain subject');
+  assert.equal(stripRjspStateMarker(undefined), '');
+});
+
+test('flattenOutlineNodes flattens nested outlines and clamps page numbers', () => {
+  const flat = flattenOutlineNodes(
+    [
+      {
+        id: '1',
+        title: 'Part I',
+        pageNumber: 0,
+        children: [{ id: '1a', title: 'Subchapter A', pageNumber: 99, children: [] }],
+      },
+      { id: '2', title: 'Part II', pageNumber: 3, children: [] },
+    ],
+    5
+  );
+  assert.equal(flat.length, 3);
+  assert.deepEqual(
+    flat.map((x) => [x.title, x.pageNumber]),
+    [
+      ['Part I', 1],
+      ['Subchapter A', 5],
+      ['Part II', 3],
+    ]
+  );
+});
+
+test('computePixelDiffImageData detects identical, added ink, removed ink, and color shifts', () => {
+  // 4 pixels: identical white, added black ink, removed black ink, red->blue shift
+  const left = new Uint8ClampedArray([
+    255, 255, 255, 255,
+    255, 255, 255, 255,
+    0, 0, 0, 255,
+    200, 30, 30, 255,
+  ]);
+  const right = new Uint8ClampedArray([
+    255, 255, 255, 255,
+    0, 0, 0, 255,
+    255, 255, 255, 255,
+    30, 30, 200, 255,
+  ]);
+
+  const same = computePixelDiffImageData(left, left, 2, 2, 28);
+  assert.equal(same.changedPixels, 0);
+  assert.equal(same.changePercent, 0);
+
+  const res = computePixelDiffImageData(left, right, 2, 2, 28);
+  assert.equal(res.totalPixels, 4);
+  assert.equal(res.changedPixels, 3);
+  assert.equal(res.changePercent, 75);
+  // Pixel 1 (added ink) => emerald (16,185,129)
+  assert.deepEqual(Array.from(res.diffRgba.slice(4, 7)), [16, 185, 129]);
+  // Pixel 2 (removed ink) => rose (244,63,94)
+  assert.deepEqual(Array.from(res.diffRgba.slice(8, 11)), [244, 63, 94]);
+  // Pixel 3 (color shift) => amber (245,158,11)
+  assert.deepEqual(Array.from(res.diffRgba.slice(12, 15)), [245, 158, 11]);
 });
 

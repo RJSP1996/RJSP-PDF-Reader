@@ -387,3 +387,218 @@ export function isPdfEncryptedBytes(bytes: Uint8Array): boolean {
   if (/\/Encrypt\s*<</.test(tailText)) return true;
   return false;
 }
+
+function bytesEqual(a: Uint8Array, b: Uint8Array, len = a.length): boolean {
+  if (a.length < len || b.length < len) return false;
+  for (let i = 0; i < len; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function readPdfStringBytes(obj: PDFObject | undefined): Uint8Array | null {
+  if (obj instanceof PDFString) return obj.asBytes();
+  if (obj instanceof PDFHexString) return obj.asBytes();
+  return null;
+}
+
+function computeEncryptionKeyV12(
+  paddedUserPassword: Uint8Array,
+  ownerValue: Uint8Array,
+  permissions: number,
+  fileId: Uint8Array,
+  revision: number,
+  keyLengthBytes: number
+): Uint8Array {
+  const pBytes = new Uint8Array(4);
+  new DataView(pBytes.buffer).setInt32(0, permissions, true);
+  let hash = md5Bytes(concatBytes(paddedUserPassword, ownerValue, pBytes, fileId));
+  if (revision >= 3) {
+    for (let i = 0; i < 50; i++) {
+      hash = md5Bytes(hash.subarray(0, keyLengthBytes));
+    }
+  }
+  return hash.subarray(0, keyLengthBytes);
+}
+
+function verifyUserPasswordR23(
+  paddedUserPassword: Uint8Array,
+  ownerValue: Uint8Array,
+  userValue: Uint8Array,
+  permissions: number,
+  fileId: Uint8Array,
+  revision: number,
+  keyLengthBytes: number
+): Uint8Array | null {
+  const encKey = computeEncryptionKeyV12(
+    paddedUserPassword,
+    ownerValue,
+    permissions,
+    fileId,
+    revision,
+    keyLengthBytes
+  );
+  if (revision === 2) {
+    const expectedU = rc4Crypt(encKey, PDF_PASSWORD_PADDING);
+    return bytesEqual(expectedU, userValue, 32) ? encKey : null;
+  }
+  // Revision 3: Algorithm 5
+  const digest = md5Bytes(concatBytes(PDF_PASSWORD_PADDING, fileId));
+  let result = rc4Crypt(encKey, digest);
+  const stepKey = new Uint8Array(encKey.length);
+  for (let i = 1; i <= 19; i++) {
+    for (let j = 0; j < encKey.length; j++) stepKey[j] = encKey[j] ^ i;
+    result = rc4Crypt(stepKey, result);
+  }
+  return bytesEqual(result, userValue, 16) ? encKey : null;
+}
+
+function recoverUserPasswordFromOwner(
+  ownerPassword: string,
+  ownerValue: Uint8Array,
+  revision: number,
+  keyLengthBytes: number
+): Uint8Array {
+  let hash = md5Bytes(padPassword(ownerPassword));
+  if (revision >= 3) {
+    for (let i = 0; i < 50; i++) {
+      hash = md5Bytes(hash);
+    }
+  }
+  const rc4Key = hash.subarray(0, keyLengthBytes);
+  let result: Uint8Array = ownerValue.slice(0, 32);
+  if (revision === 2) {
+    return rc4Crypt(rc4Key, result);
+  }
+  const stepKey = new Uint8Array(keyLengthBytes);
+  for (let i = 19; i >= 0; i--) {
+    for (let j = 0; j < keyLengthBytes; j++) stepKey[j] = rc4Key[j] ^ i;
+    result = rc4Crypt(stepKey, result);
+  }
+  return result;
+}
+
+function decryptNestedObject(obj: PDFObject, objKey: Uint8Array): PDFObject {
+  // RC4 is symmetric, so encrypt/decrypt perform the exact same XOR transform
+  return encryptNestedObject(obj, objKey);
+}
+
+/**
+ * Decrypts a password-protected PDF using ISO 32000-1 Standard Security Handler
+ * (V=1/R=2 40-bit RC4 and V=2/R=3 128-bit RC4) and returns an unprotected PDF buffer.
+ * Supports either the User (open) password or the Owner (permissions) password.
+ */
+export async function decryptPdfBytes(
+  sourceBytes: Uint8Array,
+  password: string
+): Promise<Uint8Array> {
+  const pdfDoc = await PDFDocument.load(sourceBytes, {
+    ignoreEncryption: true,
+    updateMetadata: false,
+  });
+
+  const encryptRaw = pdfDoc.context.trailerInfo.Encrypt;
+  if (!encryptRaw) {
+    // Already unprotected — return clean normalized bytes
+    return pdfDoc.save({ useObjectStreams: true, updateFieldAppearances: false });
+  }
+
+  const encryptRef = pdfDoc.context.trailerInfo.Encrypt as PDFRef;
+  const encryptDict = pdfDoc.context.lookup(encryptRaw);
+  if (!(encryptDict instanceof PDFDict)) {
+    throw new Error('Unsupported PDF encryption dictionary format.');
+  }
+
+  const filterObj = encryptDict.get(PDFName.of('Filter'));
+  if (filterObj instanceof PDFName && filterObj.decodeText() !== 'Standard') {
+    throw new Error(`Unsupported security filter: ${filterObj.decodeText()}`);
+  }
+
+  const vObj = encryptDict.get(PDFName.of('V'));
+  const rObj = encryptDict.get(PDFName.of('R'));
+  const lenObj = encryptDict.get(PDFName.of('Length'));
+  const pObj = encryptDict.get(PDFName.of('P'));
+
+  const V = vObj instanceof PDFNumber ? vObj.asNumber() : 1;
+  const R = rObj instanceof PDFNumber ? rObj.asNumber() : 2;
+  if ((V !== 1 && V !== 2) || (R !== 2 && R !== 3)) {
+    throw new Error(
+      `This PDF uses encryption V=${V}, R=${R}. Offline decryption currently supports standard 40-bit and 128-bit RC4 PDFs.`
+    );
+  }
+
+  const bitLen = lenObj instanceof PDFNumber ? lenObj.asNumber() : V === 1 ? 40 : 128;
+  const keyLengthBytes = Math.min(16, Math.max(5, Math.floor(bitLen / 8)));
+  const permissions = pObj instanceof PDFNumber ? pObj.asNumber() | 0 : 0;
+
+  const ownerValue = readPdfStringBytes(encryptDict.get(PDFName.of('O')));
+  const userValue = readPdfStringBytes(encryptDict.get(PDFName.of('U')));
+  if (!ownerValue || !userValue) {
+    throw new Error('PDF encryption dictionary is missing /O or /U entries.');
+  }
+
+  const idRaw = pdfDoc.context.lookup(pdfDoc.context.trailerInfo.ID);
+  const fileId =
+    idRaw instanceof PDFArray && idRaw.size() > 0
+      ? readPdfStringBytes(idRaw.get(0)) ?? new Uint8Array(0)
+      : new Uint8Array(0);
+
+  // Attempt user password first (also handles empty user password)
+  let encKey = verifyUserPasswordR23(
+    padPassword(password),
+    ownerValue,
+    userValue,
+    permissions,
+    fileId,
+    R,
+    keyLengthBytes
+  );
+
+  // Fallback: attempt owner password (Algorithm 7 -> Algorithm 4/5)
+  if (!encKey) {
+    const recoveredUser = recoverUserPasswordFromOwner(password, ownerValue, R, keyLengthBytes);
+    encKey = verifyUserPasswordR23(
+      recoveredUser,
+      ownerValue,
+      userValue,
+      permissions,
+      fileId,
+      R,
+      keyLengthBytes
+    );
+  }
+
+  if (!encKey) {
+    throw new Error('Incorrect password. Please enter the valid User or Owner password.');
+  }
+
+  // Decrypt every indirect object except the /Encrypt dictionary itself
+  const indirectObjects: Array<[PDFRef, PDFObject]> = pdfDoc.context.enumerateIndirectObjects();
+  for (const [ref, obj] of indirectObjects) {
+    if (encryptRef && ref.objectNumber === encryptRef.objectNumber && ref.generationNumber === encryptRef.generationNumber) {
+      continue;
+    }
+    const objKey = deriveObjectKey(encKey, ref.objectNumber, ref.generationNumber);
+    if (obj instanceof PDFRawStream) {
+      const decStreamBytes = rc4Crypt(objKey, obj.contents);
+      decryptNestedObject(obj.dict, objKey);
+      pdfDoc.context.assign(ref, PDFRawStream.of(obj.dict, decStreamBytes));
+    } else {
+      const updated = decryptNestedObject(obj, objKey);
+      if (updated !== obj) {
+        pdfDoc.context.assign(ref, updated);
+      }
+    }
+  }
+
+  // Remove /Encrypt from trailer and delete the encrypt object if indirect
+  delete pdfDoc.context.trailerInfo.Encrypt;
+  if (encryptRef && typeof encryptRef.objectNumber === 'number') {
+    pdfDoc.context.delete(encryptRef);
+  }
+
+  return pdfDoc.save({
+    useObjectStreams: true,
+    updateFieldAppearances: false,
+  });
+}

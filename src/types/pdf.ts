@@ -179,19 +179,57 @@ export interface RecentFileEntry {
   lastOpenedAt: string;
 }
 
+export type PageGapMode = 'compact' | 'standard' | 'relaxed';
+export type UiDensityMode = 'compact' | 'comfortable';
+
 export interface ReaderSettings {
+  // Appearance & Theme
   theme: ThemeMode;
   accent: AccentColorId;
-  pageFilter: PageFilterMode;
+  uiDensity: UiDensityMode;
+  uiFontScale: 90 | 100 | 110;
+  highContrastUi: boolean;
+
+  // General & Workspace
+  defaultTool: 'select' | 'hand';
+  showFloatingHud: boolean;
+  showLeftToolRail: boolean;
+  showRightNavRail: boolean;
+  rememberLastPage: boolean;
+  restoreSession: boolean;
+  confirmOnCloseDirty: boolean;
+  maxRecentFiles: number;
+  autoScrollDefaultSpeed: 0.5 | 1 | 2 | 3;
+
+  // Page Display & Rendering
   defaultZoom: ZoomPreset;
   defaultZoomScale: number;
   defaultLayout: ViewMode;
+  pageGap: PageGapMode;
+  showPageShadows: boolean;
+  showPageGrid: boolean;
   smoothScrolling: boolean;
   hardwareAcceleration: boolean;
   thumbnailQuality: 'standard' | 'high';
-  rememberLastPage: boolean;
-  restoreSession: boolean;
+
+  // Reading & Accessibility
+  pageFilter: PageFilterMode;
+  readingRulerHeight: number;
+  readingRulerOpacity: number;
+  readAloudRate: number;
+
+  // Commenting & Markup Defaults
+  defaultAuthorName: string;
+  defaultHighlightColor: string;
+  defaultAnnotationOpacity: number;
+  defaultAnnotationFontFamily: string;
+  defaultAnnotationFontSize: number;
+  defaultStrokeWidth: number;
+  autoOpenAnnotationBar: boolean;
+
+  // Documents & Windows Integration
   defaultSaveLocation: string;
+  warnExternalLinks: boolean;
   associatePdfFiles: boolean;
   explorerContextMenu: boolean;
 }
@@ -199,16 +237,45 @@ export interface ReaderSettings {
 export const DEFAULT_SETTINGS: ReaderSettings = {
   theme: 'dark',
   accent: 'coral',
-  pageFilter: 'none',
+  uiDensity: 'comfortable',
+  uiFontScale: 100,
+  highContrastUi: false,
+
+  defaultTool: 'select',
+  showFloatingHud: true,
+  showLeftToolRail: true,
+  showRightNavRail: true,
+  rememberLastPage: true,
+  restoreSession: true,
+  confirmOnCloseDirty: true,
+  maxRecentFiles: 12,
+  autoScrollDefaultSpeed: 1,
+
   defaultZoom: 'fit-width',
   defaultZoomScale: 1.0,
   defaultLayout: 'continuous',
+  pageGap: 'standard',
+  showPageShadows: true,
+  showPageGrid: false,
   smoothScrolling: true,
   hardwareAcceleration: true,
   thumbnailQuality: 'standard',
-  rememberLastPage: true,
-  restoreSession: true,
+
+  pageFilter: 'none',
+  readingRulerHeight: 40,
+  readingRulerOpacity: 0.35,
+  readAloudRate: 1.0,
+
+  defaultAuthorName: 'RJSP User',
+  defaultHighlightColor: '#facc15',
+  defaultAnnotationOpacity: 0.85,
+  defaultAnnotationFontFamily: 'Helvetica',
+  defaultAnnotationFontSize: 12,
+  defaultStrokeWidth: 2.5,
+  autoOpenAnnotationBar: true,
+
   defaultSaveLocation: 'Documents\\RJSP PDF Reader',
+  warnExternalLinks: false,
   associatePdfFiles: true,
   explorerContextMenu: true,
 };

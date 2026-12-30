@@ -1,7 +1,7 @@
 {
   "name": "rjsp-pdf-reader-desktop",
   "productName": "RJSP PDF Reader",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Fast, lightweight, 100% offline Windows desktop PDF reader by RJSP (Rodney Jan S. Parian).",
   "author": "RJSP (Rodney Jan S. Parian)",
   "license": "Apache-2.0",

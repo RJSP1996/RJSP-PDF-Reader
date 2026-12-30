@@ -1,7 +1,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 const versionArg = process.argv.find((arg) => arg.startsWith('--rjsp-version='));
-const appVersion = versionArg ? versionArg.slice('--rjsp-version='.length) : '1.6.0';
+const appVersion = versionArg ? versionArg.slice('--rjsp-version='.length) : '1.7.0';
 
 contextBridge.exposeInMainWorld('rjspDesktop', {
   isDesktop: true,

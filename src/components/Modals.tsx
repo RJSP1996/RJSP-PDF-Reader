@@ -1,8 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import {
+  ArrowDown,
   ArrowLeft,
   ArrowRight,
+  ArrowUp,
+  BookMarked,
   Check,
   Copy,
   Crop,
@@ -20,6 +23,7 @@ import {
   ShieldCheck,
   Stamp,
   Trash2,
+  Unlock,
   Upload,
   X,
 } from 'lucide-react';
@@ -33,7 +37,12 @@ import type {
   ViewMode,
   ZoomPreset,
 } from '../types/pdf';
-import { formatFileSize, parsePageRange } from '../engine/pdfUtils';
+import {
+  flattenOutlineNodes,
+  formatFileSize,
+  parsePageRange,
+  stripRjspStateMarker,
+} from '../engine/pdfUtils';
 import {
   applyWatermarkAndHeaders,
   compressPdfBytes,
@@ -44,9 +53,15 @@ import {
   rebuildPdfWithOrder,
   sanitizeAndFlattenPdf,
   savePdfWithEdits,
+  updatePdfMetadataAndOutline,
+  type EditableOutlineEntry,
 } from '../engine/pdfEditorService';
 import { renderRedactedPagesToPng } from '../engine/pdfDocumentService';
-import { encryptPdfBytes } from '../engine/pdfSecurityService';
+import {
+  decryptPdfBytes,
+  encryptPdfBytes,
+  isPdfEncryptedBytes,
+} from '../engine/pdfSecurityService';
 import { desktopBridge } from '../services/desktopBridge';
 import {
   collectFontBytesForAnnotations,
@@ -59,7 +74,16 @@ import {
 interface PageToolsModalProps {
   activeDoc: OpenDocumentTab | null;
   proxy?: PDFDocumentProxy | null;
-  initialTab?: 'organize' | 'crop' | 'merge' | 'split' | 'create' | 'watermark' | 'privacy' | 'security';
+  initialTab?:
+    | 'organize'
+    | 'crop'
+    | 'merge'
+    | 'split'
+    | 'create'
+    | 'watermark'
+    | 'privacy'
+    | 'metadata'
+    | 'security';
   systemFonts?: SystemFontOption[];
   onDetectSystemFonts?: () => void;
   onUploadFontFile?: (file: File) => Promise<void> | void;
@@ -280,7 +304,15 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
   const [tab, setTab] = useState<
-    'organize' | 'crop' | 'merge' | 'split' | 'create' | 'watermark' | 'privacy' | 'security'
+    | 'organize'
+    | 'crop'
+    | 'merge'
+    | 'split'
+    | 'create'
+    | 'watermark'
+    | 'privacy'
+    | 'metadata'
+    | 'security'
   >(
     activeDoc
       ? initialTab
@@ -289,7 +321,7 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
         initialTab === 'split' ||
         initialTab === 'watermark' ||
         initialTab === 'privacy' ||
-        initialTab === 'security'
+        initialTab === 'metadata'
       ? 'merge'
       : initialTab
   );
@@ -352,6 +384,34 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
   const [secAllowCopy, setSecAllowCopy] = useState(false);
   const [secAllowModify, setSecAllowModify] = useState(false);
   const [secAllowAnnotate, setSecAllowAnnotate] = useState(true);
+
+  // Unlock / Decryption state
+  const unlockInputRef = useRef<HTMLInputElement>(null);
+  const [unlockTargetFile, setUnlockTargetFile] = useState<{
+    name: string;
+    bytes: Uint8Array;
+  } | null>(null);
+  const [unlockPassword, setUnlockPassword] = useState('');
+
+  // Metadata & Outline editor state
+  const [metaTitle, setMetaTitle] = useState('');
+  const [metaAuthor, setMetaAuthor] = useState('');
+  const [metaSubject, setMetaSubject] = useState('');
+  const [metaKeywords, setMetaKeywords] = useState('');
+  const [metaCreator, setMetaCreator] = useState('');
+  const [metaProducer, setMetaProducer] = useState('');
+  const [outlineDraft, setOutlineDraft] = useState<EditableOutlineEntry[]>([]);
+  useEffect(() => {
+    if (activeDoc) {
+      setMetaTitle(activeDoc.metadata.title || '');
+      setMetaAuthor(activeDoc.metadata.author || '');
+      setMetaSubject(stripRjspStateMarker(activeDoc.metadata.subject));
+      setMetaKeywords(activeDoc.metadata.keywords || '');
+      setMetaCreator(activeDoc.metadata.creator || '');
+      setMetaProducer(activeDoc.metadata.producer || '');
+      setOutlineDraft(flattenOutlineNodes(activeDoc.outline, activeDoc.pageCount));
+    }
+  }, [activeDoc?.id, activeDoc?.pageCount]);
 
   // Crop state (normalized margins 0..0.45)
   const [cropMargins, setCropMargins] = useState({ top: 0.05, right: 0.05, bottom: 0.05, left: 0.05 });
@@ -685,6 +745,71 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
     }
   };
 
+  const handleUnlockPdf = async (mode: 'export' | 'open') => {
+    const sourceBytes = unlockTargetFile?.bytes ?? activeDoc?.bytes ?? null;
+    const sourceName = unlockTargetFile?.name ?? activeDoc?.fileName ?? 'document.pdf';
+    if (!sourceBytes) {
+      setErrorMsg('Select an encrypted local PDF file or open a protected tab first.');
+      return;
+    }
+    setBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const unlocked = await decryptPdfBytes(sourceBytes, unlockPassword);
+      const outName = sourceName.replace(/\.pdf$/i, '') + '_unlocked.pdf';
+      if (mode === 'open') {
+        await onOpenNewDocBytes(unlocked, outName);
+        onClose();
+      } else {
+        const res = await desktopBridge.savePdfDialog(outName, unlocked);
+        if (res.saved) {
+          setStatusMsg(`Unlocked and saved decrypted PDF to ${res.fileName || outName}.`);
+        } else {
+          setStatusMsg(`Decrypted ${sourceName} successfully.`);
+        }
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to unlock PDF. Verify the password and try again.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleApplyMetadataAndOutline = async (mode: 'replace' | 'export') => {
+    if (!activeDoc) return;
+    setBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const updated = await updatePdfMetadataAndOutline(activeDoc.bytes, {
+        metadata: {
+          title: metaTitle,
+          author: metaAuthor,
+          subject: metaSubject,
+          keywords: metaKeywords,
+          creator: metaCreator,
+          producer: metaProducer,
+        },
+        outline: outlineDraft,
+      });
+      if (mode === 'export') {
+        const outName = activeDoc.fileName.replace(/\.pdf$/i, '') + '_updated.pdf';
+        const res = await desktopBridge.savePdfDialog(outName, updated);
+        if (res.saved) {
+          setStatusMsg(`Exported PDF with updated metadata & outline to ${res.fileName || outName}.`);
+        }
+      } else {
+        await onReplaceActiveDocBytes(updated);
+        setStatusMsg('Updated PDF metadata and embedded outline bookmarks locally.');
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to update PDF metadata and outline.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]"
@@ -717,8 +842,9 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
               { id: 'crop', label: 'Crop Pages', icon: Crop, needsDoc: true },
               { id: 'split', label: 'Split & Extract', icon: Scissors, needsDoc: true },
               { id: 'watermark', label: 'Watermark & Page #', icon: Stamp, needsDoc: true },
+              { id: 'metadata', label: 'Metadata & Outline', icon: BookMarked, needsDoc: true },
               { id: 'privacy', label: 'Sanitize & Redact', icon: ShieldCheck, needsDoc: true },
-              { id: 'security', label: 'Password & Security', icon: Lock, needsDoc: true },
+              { id: 'security', label: 'Password & Security', icon: Lock, needsDoc: false },
               { id: 'merge', label: 'Merge PDFs', icon: FolderPlus, needsDoc: false },
               { id: 'create', label: 'Create from Files', icon: FilePlus2, needsDoc: false },
             ] as const
@@ -1724,134 +1850,446 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
             </div>
           )}
 
-          {tab === 'security' && activeDoc && (
-            <div className="space-y-4" data-testid="security-panel">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-slate-600 dark:text-[#a2a9b5]">
-                  Encrypt <strong className="text-slate-900 dark:text-white">{activeDoc.fileName}</strong> offline using ISO 32000-1 Standard Security (128-bit RC4).
-                </p>
-                <span
-                  data-testid="security-status-badge"
-                  className={`rounded border px-2 py-0.5 font-mono-tabular text-[11px] font-medium ${
-                    activeDoc.metadata.isEncrypted
-                      ? 'border-amber-500/40 bg-amber-500/15 text-amber-500'
-                      : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-500'
-                  }`}
-                >
-                  {activeDoc.metadata.isEncrypted ? 'Encrypted' : 'Unprotected'}
-                </span>
-              </div>
-
-              <div className="space-y-3 rounded-lg border border-slate-200 p-3.5 dark:border-[#2e3440]">
+          {tab === 'metadata' && activeDoc && (
+            <div className="space-y-4" data-testid="metadata-outline-panel">
+              <div className="space-y-3 rounded-lg border border-slate-200 p-3.5 dark:border-[#3e3e3e]">
                 <div className="font-semibold text-slate-800 dark:text-white">
-                  Password Credentials
+                  Document Info Properties
                 </div>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                   <label className="space-y-1">
-                    <span className="text-[11px] text-slate-500 dark:text-[#9ca3af]">
-                      Open Password (User)
-                    </span>
+                    <span className="text-[11px] text-slate-500 dark:text-[#a8a8a8]">Title</span>
                     <input
-                      type="password"
-                      value={secUserPassword}
-                      onChange={(e) => setSecUserPassword(e.target.value)}
-                      placeholder="Required to open PDF"
-                      data-testid="security-user-password"
-                      className="h-8 w-full rounded border border-slate-300 bg-white px-2.5 text-xs dark:border-[#39404e] dark:bg-[#17191e]"
+                      type="text"
+                      value={metaTitle}
+                      onChange={(e) => setMetaTitle(e.target.value)}
+                      placeholder="Document title"
+                      data-testid="meta-title-input"
+                      className="h-8 w-full rounded border border-slate-300 bg-white px-2.5 text-xs dark:border-[#444444] dark:bg-[#1e1e1e]"
                     />
                   </label>
                   <label className="space-y-1">
-                    <span className="text-[11px] text-slate-500 dark:text-[#9ca3af]">
-                      Confirm Open Password
+                    <span className="text-[11px] text-slate-500 dark:text-[#a8a8a8]">Author</span>
+                    <input
+                      type="text"
+                      value={metaAuthor}
+                      onChange={(e) => setMetaAuthor(e.target.value)}
+                      placeholder="Author name"
+                      data-testid="meta-author-input"
+                      className="h-8 w-full rounded border border-slate-300 bg-white px-2.5 text-xs dark:border-[#444444] dark:bg-[#1e1e1e]"
+                    />
+                  </label>
+                  <label className="space-y-1 sm:col-span-2">
+                    <span className="text-[11px] text-slate-500 dark:text-[#a8a8a8]">Subject</span>
+                    <input
+                      type="text"
+                      value={metaSubject}
+                      onChange={(e) => setMetaSubject(e.target.value)}
+                      placeholder="Brief document subject or summary"
+                      data-testid="meta-subject-input"
+                      className="h-8 w-full rounded border border-slate-300 bg-white px-2.5 text-xs dark:border-[#444444] dark:bg-[#1e1e1e]"
+                    />
+                  </label>
+                  <label className="space-y-1 sm:col-span-2">
+                    <span className="text-[11px] text-slate-500 dark:text-[#a8a8a8]">
+                      Keywords (comma-separated)
                     </span>
                     <input
-                      type="password"
-                      value={secConfirmPassword}
-                      onChange={(e) => setSecConfirmPassword(e.target.value)}
-                      placeholder="Re-enter open password"
-                      data-testid="security-confirm-password"
-                      className="h-8 w-full rounded border border-slate-300 bg-white px-2.5 text-xs dark:border-[#39404e] dark:bg-[#17191e]"
+                      type="text"
+                      value={metaKeywords}
+                      onChange={(e) => setMetaKeywords(e.target.value)}
+                      placeholder="report, finance, 2026"
+                      data-testid="meta-keywords-input"
+                      className="h-8 w-full rounded border border-slate-300 bg-white px-2.5 text-xs dark:border-[#444444] dark:bg-[#1e1e1e]"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-500 dark:text-[#a8a8a8]">Creator</span>
+                    <input
+                      type="text"
+                      value={metaCreator}
+                      onChange={(e) => setMetaCreator(e.target.value)}
+                      placeholder="Authoring application"
+                      className="h-8 w-full rounded border border-slate-300 bg-white px-2.5 text-xs dark:border-[#444444] dark:bg-[#1e1e1e]"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-500 dark:text-[#a8a8a8]">Producer</span>
+                    <input
+                      type="text"
+                      value={metaProducer}
+                      onChange={(e) => setMetaProducer(e.target.value)}
+                      placeholder="PDF producer"
+                      className="h-8 w-full rounded border border-slate-300 bg-white px-2.5 text-xs dark:border-[#444444] dark:bg-[#1e1e1e]"
                     />
                   </label>
                 </div>
-                <label className="block space-y-1">
-                  <span className="text-[11px] text-slate-500 dark:text-[#9ca3af]">
-                    Permissions Password (Owner, optional)
-                  </span>
-                  <input
-                    type="password"
-                    value={secOwnerPassword}
-                    onChange={(e) => setSecOwnerPassword(e.target.value)}
-                    placeholder="Defaults to Open Password if left blank"
-                    data-testid="security-owner-password"
-                    className="h-8 w-full rounded border border-slate-300 bg-white px-2.5 text-xs dark:border-[#39404e] dark:bg-[#17191e]"
-                  />
-                </label>
               </div>
 
-              <div className="space-y-2 rounded-lg border border-slate-200 p-3.5 dark:border-[#2e3440]">
-                <div className="mb-1 font-semibold text-slate-800 dark:text-white">
-                  Document Permissions
-                </div>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {[
-                    {
-                      label: 'Allow Printing',
-                      checked: secAllowPrint,
-                      onChange: setSecAllowPrint,
-                      testId: 'perm-print',
-                    },
-                    {
-                      label: 'Allow Copying Text & Images',
-                      checked: secAllowCopy,
-                      onChange: setSecAllowCopy,
-                      testId: 'perm-copy',
-                    },
-                    {
-                      label: 'Allow Modifying Document',
-                      checked: secAllowModify,
-                      onChange: setSecAllowModify,
-                      testId: 'perm-modify',
-                    },
-                    {
-                      label: 'Allow Annotations & Form Fill',
-                      checked: secAllowAnnotate,
-                      onChange: setSecAllowAnnotate,
-                      testId: 'perm-annotate',
-                    },
-                  ].map((item) => (
-                    <label
-                      key={item.testId}
-                      className="flex cursor-pointer items-center gap-2 rounded border border-slate-200 bg-slate-50 px-2.5 py-2 dark:border-[#323846] dark:bg-[#191c22]"
+              <div className="space-y-2.5 rounded-lg border border-slate-200 p-3.5 dark:border-[#3e3e3e]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-semibold text-slate-800 dark:text-white">
+                    Embedded Outline Bookmarks ({outlineDraft.length})
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {activeDoc.bookmarks.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOutlineDraft((prev) => [
+                            ...prev,
+                            ...activeDoc.bookmarks.map((bm) => ({
+                              id: `imp-${bm.id}`,
+                              title: bm.label,
+                              pageNumber: bm.pageNumber,
+                            })),
+                          ])
+                        }
+                        className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 text-[11px] font-medium hover:bg-slate-100 dark:border-[#4a4a4a] dark:hover:bg-[#363636] cursor-pointer"
+                      >
+                        Import My Marks
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      data-testid="add-outline-entry-btn"
+                      onClick={() =>
+                        setOutlineDraft((prev) => [
+                          ...prev,
+                          {
+                            id: `out-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                            title: `Section ${prev.length + 1}`,
+                            pageNumber: activeDoc.currentPage,
+                          },
+                        ])
+                      }
+                      className="inline-flex items-center gap-1 rounded bg-[var(--accent-color)] px-2.5 py-1 text-[11px] font-semibold text-white hover:brightness-110 cursor-pointer"
                     >
-                      <input
-                        type="checkbox"
-                        checked={item.checked}
-                        data-testid={item.testId}
-                        onChange={(e) => item.onChange(e.target.checked)}
-                        className="accent-[var(--accent-color)]"
-                      />
-                      <span>{item.label}</span>
-                    </label>
-                  ))}
+                      <Plus className="h-3 w-3" />
+                      Add Bookmark
+                    </button>
+                  </div>
                 </div>
-              </div>
 
-              <p className="text-[11px] text-slate-500 dark:text-[#8f96a3]">
-                Compatible with Adobe Acrobat, Microsoft Edge, Chrome, Preview, and RJSP PDF Reader. Encryption runs 100% locally with zero cloud uploads.
-              </p>
+                {outlineDraft.length === 0 ? (
+                  <p className="rounded border border-dashed border-slate-300 px-3 py-4 text-center text-[11px] text-slate-500 dark:border-[#444444] dark:text-[#9a9a9a]">
+                    No outline bookmarks yet. Click &ldquo;Add Bookmark&rdquo; to build a table of contents saved directly inside the PDF.
+                  </p>
+                ) : (
+                  <div className="max-h-48 space-y-1.5 overflow-y-auto pr-1">
+                    {outlineDraft.map((item, idx) => (
+                      <div
+                        key={item.id}
+                        className="flex items-center gap-1.5 rounded border border-slate-200 bg-slate-50 p-1.5 dark:border-[#3e3e3e] dark:bg-[#1e1e1e]"
+                      >
+                        <input
+                          type="text"
+                          value={item.title}
+                          aria-label={`Bookmark ${idx + 1} title`}
+                          onChange={(e) =>
+                            setOutlineDraft((prev) =>
+                              prev.map((row) =>
+                                row.id === item.id ? { ...row, title: e.target.value } : row
+                              )
+                            )
+                          }
+                          className="h-7 min-w-0 flex-1 rounded border border-slate-300 bg-white px-2 text-xs dark:border-[#444444] dark:bg-[#2a2a2a]"
+                        />
+                        <span className="text-[10px] text-slate-500 dark:text-[#9a9a9a]">p.</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={activeDoc.pageCount}
+                          value={item.pageNumber}
+                          aria-label={`Bookmark ${idx + 1} page`}
+                          onChange={(e) => {
+                            const val = Math.min(
+                              activeDoc.pageCount,
+                              Math.max(1, Number.parseInt(e.target.value, 10) || 1)
+                            );
+                            setOutlineDraft((prev) =>
+                              prev.map((row) =>
+                                row.id === item.id ? { ...row, pageNumber: val } : row
+                              )
+                            );
+                          }}
+                          className="h-7 w-14 rounded border border-slate-300 bg-white px-1.5 text-center font-mono-tabular text-xs dark:border-[#444444] dark:bg-[#2a2a2a]"
+                        />
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          aria-label="Move bookmark up"
+                          onClick={() =>
+                            setOutlineDraft((prev) => {
+                              const next = [...prev];
+                              [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                              return next;
+                            })
+                          }
+                          className="rounded p-1 hover:bg-slate-200 disabled:opacity-30 dark:hover:bg-[#383838] cursor-pointer"
+                        >
+                          <ArrowUp className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === outlineDraft.length - 1}
+                          aria-label="Move bookmark down"
+                          onClick={() =>
+                            setOutlineDraft((prev) => {
+                              const next = [...prev];
+                              [next[idx + 1], next[idx]] = [next[idx], next[idx + 1]];
+                              return next;
+                            })
+                          }
+                          className="rounded p-1 hover:bg-slate-200 disabled:opacity-30 dark:hover:bg-[#383838] cursor-pointer"
+                        >
+                          <ArrowDown className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Delete bookmark"
+                          onClick={() =>
+                            setOutlineDraft((prev) => prev.filter((row) => row.id !== item.id))
+                          }
+                          className="rounded p-1 text-rose-500 hover:bg-rose-500/15 cursor-pointer"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
 
               <div className="flex flex-wrap items-center justify-end gap-2">
                 <button
                   type="button"
                   disabled={busy}
-                  data-testid="protect-save-btn"
-                  onClick={() => handleProtectPdf('export')}
+                  onClick={() => handleApplyMetadataAndOutline('export')}
+                  className="rounded-lg border border-slate-300 px-4 py-2 font-medium hover:bg-slate-100 disabled:opacity-50 dark:border-[#4a4a4a] dark:hover:bg-[#343434] cursor-pointer"
+                >
+                  Export Updated Copy...
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  data-testid="apply-metadata-outline-btn"
+                  onClick={() => handleApplyMetadataAndOutline('replace')}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-color)] px-4 py-2 font-semibold text-white hover:brightness-110 disabled:opacity-50 cursor-pointer"
                 >
-                  <Lock className="h-3.5 w-3.5" />
-                  Protect &amp; Save Encrypted PDF...
+                  <BookMarked className="h-3.5 w-3.5" />
+                  Apply to Current Tab
                 </button>
+              </div>
+            </div>
+          )}
+
+          {tab === 'security' && (
+            <div className="space-y-4" data-testid="security-panel">
+              {activeDoc && (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-slate-600 dark:text-[#b0b0b0]">
+                      Encrypt <strong className="text-slate-900 dark:text-white">{activeDoc.fileName}</strong> offline using ISO 32000-1 Standard Security (128-bit RC4).
+                    </p>
+                    <span
+                      data-testid="security-status-badge"
+                      className={`rounded border px-2 py-0.5 font-mono-tabular text-[11px] font-medium ${
+                        activeDoc.metadata.isEncrypted
+                          ? 'border-amber-500/40 bg-amber-500/15 text-amber-500'
+                          : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-500'
+                      }`}
+                    >
+                      {activeDoc.metadata.isEncrypted ? 'Encrypted' : 'Unprotected'}
+                    </span>
+                  </div>
+
+                  <div className="space-y-3 rounded-lg border border-slate-200 p-3.5 dark:border-[#3e3e3e]">
+                    <div className="font-semibold text-slate-800 dark:text-white">
+                      Protect With Password
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <label className="space-y-1">
+                        <span className="text-[11px] text-slate-500 dark:text-[#a8a8a8]">
+                          Open Password (User)
+                        </span>
+                        <input
+                          type="password"
+                          value={secUserPassword}
+                          onChange={(e) => setSecUserPassword(e.target.value)}
+                          placeholder="Required to open PDF"
+                          data-testid="security-user-password"
+                          className="h-8 w-full rounded border border-slate-300 bg-white px-2.5 text-xs dark:border-[#444444] dark:bg-[#1e1e1e]"
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="text-[11px] text-slate-500 dark:text-[#a8a8a8]">
+                          Confirm Open Password
+                        </span>
+                        <input
+                          type="password"
+                          value={secConfirmPassword}
+                          onChange={(e) => setSecConfirmPassword(e.target.value)}
+                          placeholder="Re-enter open password"
+                          data-testid="security-confirm-password"
+                          className="h-8 w-full rounded border border-slate-300 bg-white px-2.5 text-xs dark:border-[#444444] dark:bg-[#1e1e1e]"
+                        />
+                      </label>
+                    </div>
+                    <label className="block space-y-1">
+                      <span className="text-[11px] text-slate-500 dark:text-[#a8a8a8]">
+                        Permissions Password (Owner, optional)
+                      </span>
+                      <input
+                        type="password"
+                        value={secOwnerPassword}
+                        onChange={(e) => setSecOwnerPassword(e.target.value)}
+                        placeholder="Defaults to Open Password if left blank"
+                        data-testid="security-owner-password"
+                        className="h-8 w-full rounded border border-slate-300 bg-white px-2.5 text-xs dark:border-[#444444] dark:bg-[#1e1e1e]"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="space-y-2 rounded-lg border border-slate-200 p-3.5 dark:border-[#3e3e3e]">
+                    <div className="mb-1 font-semibold text-slate-800 dark:text-white">
+                      Document Permissions
+                    </div>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {[
+                        {
+                          label: 'Allow Printing',
+                          checked: secAllowPrint,
+                          onChange: setSecAllowPrint,
+                          testId: 'perm-print',
+                        },
+                        {
+                          label: 'Allow Copying Text & Images',
+                          checked: secAllowCopy,
+                          onChange: setSecAllowCopy,
+                          testId: 'perm-copy',
+                        },
+                        {
+                          label: 'Allow Modifying Document',
+                          checked: secAllowModify,
+                          onChange: setSecAllowModify,
+                          testId: 'perm-modify',
+                        },
+                        {
+                          label: 'Allow Annotations & Form Fill',
+                          checked: secAllowAnnotate,
+                          onChange: setSecAllowAnnotate,
+                          testId: 'perm-annotate',
+                        },
+                      ].map((item) => (
+                        <label
+                          key={item.testId}
+                          className="flex cursor-pointer items-center gap-2 rounded border border-slate-200 bg-slate-50 px-2.5 py-2 dark:border-[#3e3e3e] dark:bg-[#1e1e1e]"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={item.checked}
+                            data-testid={item.testId}
+                            onChange={(e) => item.onChange(e.target.checked)}
+                            className="accent-[var(--accent-color)]"
+                          />
+                          <span>{item.label}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      data-testid="protect-save-btn"
+                      onClick={() => handleProtectPdf('export')}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-color)] px-4 py-2 font-semibold text-white hover:brightness-110 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Lock className="h-3.5 w-3.5" />
+                      Protect &amp; Save Encrypted PDF...
+                    </button>
+                  </div>
+                </>
+              )}
+
+              {/* Unlock / Decrypt Section */}
+              <div
+                className="space-y-3 rounded-lg border border-slate-200 p-3.5 dark:border-[#3e3e3e]"
+                data-testid="unlock-pdf-section"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 font-semibold text-slate-800 dark:text-white">
+                    <Unlock className="h-3.5 w-3.5 text-[var(--accent-color)]" />
+                    <span>Unlock / Remove PDF Password</span>
+                  </div>
+                  <input
+                    ref={unlockInputRef}
+                    type="file"
+                    accept=".pdf,application/pdf"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!f) return;
+                      const bytes = new Uint8Array(await f.arrayBuffer());
+                      setUnlockTargetFile({ name: f.name, bytes });
+                      setErrorMsg(null);
+                      setStatusMsg(
+                        isPdfEncryptedBytes(bytes)
+                          ? `Loaded encrypted PDF "${f.name}". Enter its password to unlock.`
+                          : `Loaded "${f.name}" (no encryption detected).`
+                      );
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => unlockInputRef.current?.click()}
+                    className="inline-flex items-center gap-1 rounded border border-slate-300 px-2.5 py-1 text-[11px] font-medium hover:bg-slate-100 dark:border-[#4a4a4a] dark:hover:bg-[#343434] cursor-pointer"
+                  >
+                    <Upload className="h-3 w-3 text-[var(--accent-color)]" />
+                    {unlockTargetFile ? 'Change File...' : 'Choose Encrypted PDF...'}
+                  </button>
+                </div>
+
+                <p className="text-[11px] text-slate-500 dark:text-[#9a9a9a]">
+                  Target:{' '}
+                  <strong className="text-slate-700 dark:text-[#e2e2e2]">
+                    {unlockTargetFile?.name ?? activeDoc?.fileName ?? 'None selected'}
+                  </strong>{' '}
+                  — strips RC4-40 / RC4-128 password protection locally so you can save an unlocked copy.
+                </p>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="password"
+                    value={unlockPassword}
+                    onChange={(e) => setUnlockPassword(e.target.value)}
+                    placeholder="Enter current User or Owner password"
+                    data-testid="unlock-password-input"
+                    className="h-8 min-w-[200px] flex-1 rounded border border-slate-300 bg-white px-2.5 text-xs dark:border-[#444444] dark:bg-[#1e1e1e]"
+                  />
+                  <button
+                    type="button"
+                    disabled={busy || (!unlockTargetFile && !activeDoc)}
+                    data-testid="unlock-open-btn"
+                    onClick={() => handleUnlockPdf('open')}
+                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium hover:bg-slate-100 disabled:opacity-45 dark:border-[#4a4a4a] dark:hover:bg-[#343434] cursor-pointer"
+                  >
+                    Unlock &amp; Open
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy || (!unlockTargetFile && !activeDoc)}
+                    data-testid="unlock-save-btn"
+                    onClick={() => handleUnlockPdf('export')}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#3a3a3a] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#4a4a4a] disabled:opacity-45 cursor-pointer"
+                  >
+                    <Unlock className="h-3.5 w-3.5" />
+                    Unlock &amp; Save Copy...
+                  </button>
+                </div>
               </div>
             </div>
           )}

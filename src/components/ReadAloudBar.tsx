@@ -5,6 +5,7 @@ interface ReadAloudBarProps {
   pageNumber: number;
   pageCount: number;
   pageText: string;
+  defaultRate?: number;
   onAdvancePage: (nextPage: number) => void;
   onClose: () => void;
 }
@@ -13,12 +14,13 @@ export const ReadAloudBar: React.FC<ReadAloudBarProps> = ({
   pageNumber,
   pageCount,
   pageText,
+  defaultRate = 1.0,
   onAdvancePage,
   onClose,
 }) => {
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [voiceUri, setVoiceUri] = useState('');
-  const [rate, setRate] = useState(1.0);
+  const [rate, setRate] = useState(defaultRate);
   const [status, setStatus] = useState<'idle' | 'speaking' | 'paused'>('idle');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const autoAdvanceRef = useRef(false);

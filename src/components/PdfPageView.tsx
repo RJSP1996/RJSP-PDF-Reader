@@ -46,6 +46,11 @@ interface PdfPageViewProps {
   onDeleteAnnotation: (id: string) => void;
   onChangeFormValue: (fieldName: string, value: string | boolean) => void;
   onNavigatePage?: (pageNumber: number) => void;
+  defaultAuthorName?: string;
+  showPageShadows?: boolean;
+  showPageGrid?: boolean;
+  warnExternalLinks?: boolean;
+  onRequestExternalLink?: (url: string) => void;
 }
 
 export const PdfPageView: React.FC<PdfPageViewProps> = ({
@@ -80,6 +85,11 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
   onDeleteAnnotation,
   onChangeFormValue,
   onNavigatePage,
+  defaultAuthorName = 'RJSP User',
+  showPageShadows = true,
+  showPageGrid = false,
+  warnExternalLinks = false,
+  onRequestExternalLink,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textLayerRef = useRef<HTMLDivElement>(null);
@@ -279,7 +289,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
       height: bounds.height,
       rects: lineRects,
       text: selectedText.slice(0, 140),
-      author: 'RJSP User',
+      author: defaultAuthorName,
       createdAt: new Date().toISOString(),
     };
     sel.removeAllRanges();
@@ -354,7 +364,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
         width: activeTool === 'text' ? 0.28 : 0.035,
         height: activeTool === 'text' ? 0.09 : 0.035,
         text: activeTool === 'note' ? 'Review comment' : 'Double-click or type multi-line note...',
-        author: 'RJSP User',
+        author: defaultAuthorName,
         createdAt: new Date().toISOString(),
       };
       onAddAnnotation(created);
@@ -378,7 +388,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
       width: 0.005,
       height: 0.005,
       points: activeTool === 'freehand' || activeTool === 'line' || activeTool === 'arrow' ? [pt, pt] : undefined,
-      author: 'RJSP User',
+      author: defaultAuthorName,
       createdAt: new Date().toISOString(),
     });
   };
@@ -736,8 +746,12 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
       style={{ width: displayWidth, height: displayHeight }}
       className={`relative shrink-0 overflow-hidden rounded-[3px] bg-white transition-shadow duration-150 ${
         isSearchFocusPage
-          ? 'ring-2 ring-[var(--accent-color)] shadow-[0_14px_38px_rgba(0,0,0,0.48)]'
-          : 'shadow-[0_10px_30px_rgba(0,0,0,0.38)]'
+          ? showPageShadows
+            ? 'ring-2 ring-[var(--accent-color)] shadow-[0_14px_38px_rgba(0,0,0,0.48)]'
+            : 'ring-2 ring-[var(--accent-color)]'
+          : showPageShadows
+          ? 'shadow-[0_10px_30px_rgba(0,0,0,0.38)]'
+          : 'ring-1 ring-black/15 dark:ring-white/15'
       }`}
     >
       {/* PDF.js Canvas Layer (page filter applies here only) */}
@@ -752,6 +766,14 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
             : ''
         }`}
       />
+
+      {showPageGrid && (
+        <div
+          aria-hidden="true"
+          data-testid={`pdf-page-grid-${pageNumber}`}
+          className="pdf-page-grid-overlay no-print pointer-events-none absolute inset-0 z-[3]"
+        />
+      )}
 
       {!renderedKey && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-white text-xs font-mono-tabular text-slate-400">
@@ -839,7 +861,13 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
                     rel="noopener noreferrer"
                     title={`Open external link: ${lnk.url}`}
                     aria-label={`External link: ${lnk.url}`}
-                    onClick={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (warnExternalLinks && lnk.url && onRequestExternalLink) {
+                        e.preventDefault();
+                        onRequestExternalLink(lnk.url);
+                      }
+                    }}
                     style={linkStyle}
                     className="pointer-events-auto absolute rounded-[2px] border-b border-sky-500/40 transition-colors hover:bg-sky-500/15 hover:ring-1 hover:ring-sky-500/50"
                   />

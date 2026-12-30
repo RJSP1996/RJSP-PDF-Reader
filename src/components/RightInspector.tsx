@@ -37,6 +37,7 @@ interface RightInspectorProps {
   onExportPageImage: (format: 'png' | 'jpeg') => void;
   onExportDocumentText?: (format: 'txt' | 'md') => void;
   onOpenPageTools: () => void;
+  onOpenMetadataEditor?: () => void;
 }
 
 export const RightInspector: React.FC<RightInspectorProps> = ({
@@ -51,6 +52,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   onExportPageImage,
   onExportDocumentText,
   onOpenPageTools,
+  onOpenMetadataEditor,
 }) => {
   const jsonInputRef = useRef<HTMLInputElement>(null);
   const [importError, setImportError] = useState<string | null>(null);
@@ -126,10 +128,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
   return (
     <aside
-      className="no-print flex w-72 shrink-0 flex-col border-l border-slate-200 bg-slate-100 text-xs dark:border-[#2d323d] dark:bg-[#1e2128]"
+      className="no-print flex w-72 shrink-0 flex-col border-l border-slate-200 bg-slate-100 text-xs dark:border-[#3e3e3e] dark:bg-[#262626]"
       data-testid="right-inspector"
     >
-      <div className="flex items-center justify-between border-b border-slate-200 px-3 py-2.5 dark:border-[#2d323d]">
+      <div className="flex items-center justify-between border-b border-slate-200 px-3 py-2.5 dark:border-[#3e3e3e]">
         <span className="font-display text-xs font-semibold text-slate-900 dark:text-[#f1f3f6]">
           Document Inspector
         </span>
@@ -141,11 +143,23 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
       <div className="flex-1 space-y-5 overflow-y-auto p-3">
         {/* Document Properties */}
         <section>
-          <div className="mb-2 flex items-center gap-1.5 font-semibold text-slate-700 dark:text-[#c7ccd4]">
-            <Info className="h-3.5 w-3.5 text-[var(--accent-color)]" />
-            <span>Properties</span>
+          <div className="mb-2 flex items-center justify-between gap-1.5 font-semibold text-slate-700 dark:text-[#d4d4d4]">
+            <div className="flex items-center gap-1.5">
+              <Info className="h-3.5 w-3.5 text-[var(--accent-color)]" />
+              <span>Properties</span>
+            </div>
+            {onOpenMetadataEditor && (
+              <button
+                type="button"
+                onClick={onOpenMetadataEditor}
+                data-testid="inspector-edit-metadata-btn"
+                className="rounded px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-color)] hover:bg-[var(--accent-soft)] cursor-pointer"
+              >
+                Edit
+              </button>
+            )}
           </div>
-          <dl className="space-y-1.5 rounded-lg border border-slate-200 bg-white p-2.5 dark:border-[#2f3542] dark:bg-[#242831]">
+          <dl className="space-y-1.5 rounded-lg border border-slate-200 bg-white p-2.5 dark:border-[#3e3e3e] dark:bg-[#2c2c2c]">
             <div className="flex justify-between gap-2">
               <dt className="text-slate-500 dark:text-[#8f96a3]">Title</dt>
               <dd className="truncate font-medium text-slate-800 dark:text-[#e6e8ec]">
@@ -201,14 +215,14 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             <button
               type="button"
               onClick={() => onExportPageImage('png')}
-              className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-[#343a47] dark:bg-[#242831] dark:text-[#d5d9e0] dark:hover:bg-[#2d323e] cursor-pointer"
+              className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-[#444444] dark:bg-[#2c2c2c] dark:text-[#d5d9e0] dark:hover:bg-[#3a3a3a] cursor-pointer"
             >
               Export Page PNG
             </button>
             <button
               type="button"
               onClick={() => onExportPageImage('jpeg')}
-              className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-[#343a47] dark:bg-[#242831] dark:text-[#d5d9e0] dark:hover:bg-[#2d323e] cursor-pointer"
+              className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-[#444444] dark:bg-[#2c2c2c] dark:text-[#d5d9e0] dark:hover:bg-[#3a3a3a] cursor-pointer"
             >
               Export Page JPEG
             </button>
@@ -218,7 +232,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   type="button"
                   onClick={() => onExportDocumentText('txt')}
                   data-testid="export-doc-txt"
-                  className="inline-flex items-center justify-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-[#343a47] dark:bg-[#242831] dark:text-[#d5d9e0] dark:hover:bg-[#2d323e] cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-[#444444] dark:bg-[#2c2c2c] dark:text-[#d5d9e0] dark:hover:bg-[#3a3a3a] cursor-pointer"
                 >
                   <FileText className="h-3 w-3 text-[var(--accent-color)]" />
                   Text (.txt)
@@ -227,7 +241,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   type="button"
                   onClick={() => onExportDocumentText('md')}
                   data-testid="export-doc-md"
-                  className="inline-flex items-center justify-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-[#343a47] dark:bg-[#242831] dark:text-[#d5d9e0] dark:hover:bg-[#2d323e] cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-[#444444] dark:bg-[#2c2c2c] dark:text-[#d5d9e0] dark:hover:bg-[#3a3a3a] cursor-pointer"
                 >
                   <FileText className="h-3 w-3 text-[var(--accent-color)]" />
                   Markdown (.md)
@@ -247,7 +261,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
         {/* Selected Annotation Editor */}
         {selectedAnn && (
-          <section className="rounded-lg border border-[var(--accent-color)]/40 bg-white p-2.5 dark:bg-[#242831]">
+          <section className="rounded-lg border border-[var(--accent-color)]/40 bg-white p-2.5 dark:bg-[#2c2c2c]">
             <div className="mb-2 flex items-center justify-between">
               <span className="font-semibold capitalize text-slate-800 dark:text-[#f1f3f6]">
                 Selected: {selectedAnn.type} (p.{selectedAnn.pageNumber})
@@ -421,7 +435,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                               className={`inline-flex h-5 w-6 items-center justify-center rounded cursor-pointer ${
                                 active
                                   ? 'bg-[var(--accent-color)] text-white'
-                                  : 'text-slate-600 hover:bg-slate-200 dark:text-[#9ca3af] dark:hover:bg-[#2a2f3a]'
+                                  : 'text-slate-600 hover:bg-slate-200 dark:text-[#9ca3af] dark:hover:bg-[#3a3a3a]'
                               }`}
                             >
                               <Icon className="h-3 w-3" />
@@ -536,7 +550,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     onClick={() => jsonInputRef.current?.click()}
                     title="Import annotations from JSON backup"
                     data-testid="import-annotations-json"
-                    className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-50 dark:border-[#343a47] dark:bg-[#242831] dark:text-[#e6e8ec] dark:hover:bg-[#2d323e] cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-50 dark:border-[#444444] dark:bg-[#2c2c2c] dark:text-[#e6e8ec] dark:hover:bg-[#3a3a3a] cursor-pointer"
                   >
                     <Upload className="h-3 w-3 text-[var(--accent-color)]" />
                     Import
@@ -550,7 +564,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     onClick={handleExportJson}
                     title="Export annotation backup as JSON"
                     data-testid="export-annotations-json"
-                    className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-50 dark:border-[#343a47] dark:bg-[#242831] dark:text-[#e6e8ec] dark:hover:bg-[#2d323e] cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-50 dark:border-[#444444] dark:bg-[#2c2c2c] dark:text-[#e6e8ec] dark:hover:bg-[#3a3a3a] cursor-pointer"
                   >
                     <FileJson className="h-3 w-3 text-[var(--accent-color)]" />
                     JSON
@@ -560,7 +574,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     onClick={handleExportMarkdown}
                     title="Export annotation summary as Markdown (.md)"
                     data-testid="export-annotations-md"
-                    className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-50 dark:border-[#343a47] dark:bg-[#242831] dark:text-[#e6e8ec] dark:hover:bg-[#2d323e] cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-50 dark:border-[#444444] dark:bg-[#2c2c2c] dark:text-[#e6e8ec] dark:hover:bg-[#3a3a3a] cursor-pointer"
                   >
                     <Download className="h-3 w-3 text-[var(--accent-color)]" />
                     MD
@@ -586,14 +600,14 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   onChange={(e) => setAnnQuery(e.target.value)}
                   placeholder="Filter annotations..."
                   aria-label="Filter annotations"
-                  className="h-7 w-full rounded border border-slate-300 bg-white pr-2 pl-6 text-[11px] text-slate-800 placeholder:text-slate-400 focus:border-[var(--accent-color)] focus:outline-none dark:border-[#343a47] dark:bg-[#17191e] dark:text-[#e6e8ec]"
+                  className="h-7 w-full rounded border border-slate-300 bg-white pr-2 pl-6 text-[11px] text-slate-800 placeholder:text-slate-400 focus:border-[var(--accent-color)] focus:outline-none dark:border-[#444444] dark:bg-[#1e1e1e] dark:text-[#e6e8ec]"
                 />
               </div>
               <select
                 value={annTypeFilter}
                 onChange={(e) => setAnnTypeFilter(e.target.value as any)}
                 aria-label="Filter annotation type"
-                className="h-7 rounded border border-slate-300 bg-white px-1.5 text-[11px] text-slate-700 dark:border-[#343a47] dark:bg-[#17191e] dark:text-[#e6e8ec]"
+                className="h-7 rounded border border-slate-300 bg-white px-1.5 text-[11px] text-slate-700 dark:border-[#444444] dark:bg-[#1e1e1e] dark:text-[#e6e8ec]"
               >
                 <option value="all">All</option>
                 <option value="markup">Markup</option>
@@ -606,11 +620,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           )}
 
           {doc.annotations.length === 0 ? (
-            <p className="rounded-lg border border-dashed border-slate-300 px-3 py-5 text-center text-[11px] text-slate-500 dark:border-[#323744] dark:text-[#7f8794]">
+            <p className="rounded-lg border border-dashed border-slate-300 px-3 py-5 text-center text-[11px] text-slate-500 dark:border-[#444444] dark:text-[#7f8794]">
               No annotations yet. Enable the Annotate toolbar to highlight, sketch, redact, or attach sticky notes.
             </p>
           ) : filteredAnnotations.length === 0 ? (
-            <p className="rounded-lg border border-dashed border-slate-300 px-3 py-4 text-center text-[11px] text-slate-500 dark:border-[#323744] dark:text-[#7f8794]">
+            <p className="rounded-lg border border-dashed border-slate-300 px-3 py-4 text-center text-[11px] text-slate-500 dark:border-[#444444] dark:text-[#7f8794]">
               No annotations match your current filter.
             </p>
           ) : (
@@ -621,7 +635,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   className={`flex items-center justify-between gap-2 rounded-md border px-2.5 py-2 transition-colors ${
                     ann.id === selectedAnnotationId
                       ? 'border-[var(--accent-color)] bg-[var(--accent-soft)]'
-                      : 'border-slate-200 bg-white hover:bg-slate-50 dark:border-[#303542] dark:bg-[#242831] dark:hover:bg-[#2a2f3a]'
+                      : 'border-slate-200 bg-white hover:bg-slate-50 dark:border-[#303542] dark:bg-[#2c2c2c] dark:hover:bg-[#3a3a3a]'
                   }`}
                 >
                   <button

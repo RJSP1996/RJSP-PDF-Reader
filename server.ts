@@ -58,7 +58,7 @@ async function startServer() {
   // Verified binary download endpoint — guarantees real ZIP headers & never falls back to index.html
   app.get('/api/build-kit', (_req, res) => {
     const manifest = readBuildKitManifest();
-    const fileName = manifest?.fileName || 'RJSP-PDF-Reader-Build-Kit-v1.6.0.zip';
+    const fileName = manifest?.fileName || 'RJSP-PDF-Reader-Build-Kit-v1.7.0.zip';
     const zipPath = resolveBuildKitZipPath(fileName);
     if (!zipPath) {
       res.status(404).json({ error: `Build Kit archive "${fileName}" not found on server.` });

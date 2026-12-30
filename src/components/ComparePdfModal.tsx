@@ -11,6 +11,7 @@ import {
   Link2,
   Link2Off,
   Loader2,
+  ScanEye,
   X,
   ZoomIn,
   ZoomOut,
@@ -18,6 +19,7 @@ import {
 import type { OpenDocumentTab } from '../types/pdf';
 import {
   compareDocumentPages,
+  computePixelDiffImageData,
   formatCompareReportMarkdown,
   type PageTextDiffResult,
 } from '../engine/pdfUtils';
@@ -133,7 +135,7 @@ const ComparePageCanvas: React.FC<{
           ? 'border-emerald-500/70 ring-1 ring-emerald-500/35'
           : status === 'removed-only'
           ? 'border-rose-500/70 ring-1 ring-rose-500/35'
-          : 'border-slate-300 dark:border-[#343a47]'
+          : 'border-slate-300 dark:border-[#444444]'
       }`}
       style={{ width: size.width, minHeight: size.height }}
     >
@@ -143,6 +145,114 @@ const ComparePageCanvas: React.FC<{
       >
         p.{pageNumber}
         {status && status !== 'identical' ? ` · ${status}` : ''}
+      </span>
+    </div>
+  );
+};
+
+const PixelDiffPageCanvas: React.FC<{
+  leftProxy: PDFDocumentProxy;
+  rightProxy: PDFDocumentProxy;
+  leftPageCount: number;
+  rightPageCount: number;
+  pageNumber: number;
+  zoom: number;
+  threshold: number;
+}> = ({ leftProxy, rightProxy, leftPageCount, rightPageCount, pageNumber, zoom, threshold }) => {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [changePct, setChangePct] = useState<number | null>(null);
+  const [size, setSize] = useState({ width: Math.round(580 * zoom), height: Math.round(750 * zoom) });
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const renderScale = zoom * 1.1;
+        const hasLeft = pageNumber <= leftPageCount;
+        const hasRight = pageNumber <= rightPageCount;
+
+        const leftPage = hasLeft ? await leftProxy.getPage(pageNumber) : null;
+        const rightPage = hasRight ? await rightProxy.getPage(pageNumber) : null;
+        if (cancelled) return;
+
+        const leftVp = leftPage?.getViewport({ scale: renderScale });
+        const rightVp = rightPage?.getViewport({ scale: renderScale });
+        const w = Math.max(80, Math.floor(Math.max(leftVp?.width ?? 0, rightVp?.width ?? 0)));
+        const h = Math.max(100, Math.floor(Math.max(leftVp?.height ?? 0, rightVp?.height ?? 0)));
+        setSize({ width: w, height: h });
+
+        const offL = document.createElement('canvas');
+        offL.width = w;
+        offL.height = h;
+        const ctxL = offL.getContext('2d', { alpha: false, willReadFrequently: true });
+        if (!ctxL) return;
+        ctxL.fillStyle = '#ffffff';
+        ctxL.fillRect(0, 0, w, h);
+        if (leftPage && leftVp) {
+          await leftPage.render({ canvas: offL, canvasContext: ctxL, viewport: leftVp }).promise;
+        }
+        if (cancelled) return;
+
+        const offR = document.createElement('canvas');
+        offR.width = w;
+        offR.height = h;
+        const ctxR = offR.getContext('2d', { alpha: false, willReadFrequently: true });
+        if (!ctxR) return;
+        ctxR.fillStyle = '#ffffff';
+        ctxR.fillRect(0, 0, w, h);
+        if (rightPage && rightVp) {
+          await rightPage.render({ canvas: offR, canvasContext: ctxR, viewport: rightVp }).promise;
+        }
+        if (cancelled) return;
+
+        const imgL = ctxL.getImageData(0, 0, w, h);
+        const imgR = ctxR.getImageData(0, 0, w, h);
+        const result = computePixelDiffImageData(imgL.data, imgR.data, w, h, threshold);
+
+        const canvas = canvasRef.current;
+        if (!canvas || cancelled) return;
+        canvas.width = w;
+        canvas.height = h;
+        canvas.style.width = `${w}px`;
+        canvas.style.height = `${h}px`;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        const outImg = new ImageData(new Uint8ClampedArray(result.diffRgba), w, h);
+        ctx.putImageData(outImg, 0, 0);
+        setChangePct(result.changePercent);
+      } catch {
+        // Ignore cancelled diff renders
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [leftProxy, rightProxy, leftPageCount, rightPageCount, pageNumber, zoom, threshold]);
+
+  return (
+    <div
+      data-compare-page={pageNumber}
+      className="relative mx-auto rounded border border-[#444444] bg-white shadow-xl"
+      style={{ width: size.width, minHeight: size.height }}
+    >
+      <canvas ref={canvasRef} className="block rounded" />
+      <span
+        data-testid="pixel-diff-badge"
+        className={`pointer-events-none absolute top-2 right-2 rounded border px-2 py-0.5 font-mono-tabular text-[11px] font-semibold backdrop-blur-xs ${
+          changePct === null
+            ? 'border-slate-500/40 bg-slate-900/75 text-slate-200'
+            : changePct === 0
+            ? 'border-emerald-500/40 bg-emerald-950/85 text-emerald-300'
+            : 'border-rose-500/40 bg-rose-950/85 text-rose-200'
+        }`}
+      >
+        p.{pageNumber} ·{' '}
+        {changePct === null
+          ? 'computing...'
+          : changePct === 0
+          ? '0.00% identical'
+          : `${changePct.toFixed(2)}% changed`}
       </span>
     </div>
   );
@@ -158,6 +268,8 @@ export const ComparePdfModal: React.FC<ComparePdfModalProps> = ({
   const [leftDoc, setLeftDoc] = useState<CompareDocState | null>(null);
   const [rightDoc, setRightDoc] = useState<CompareDocState | null>(null);
   const [syncScroll, setSyncScroll] = useState(true);
+  const [pixelDiffMode, setPixelDiffMode] = useState(false);
+  const [diffThreshold, setDiffThreshold] = useState(28);
   const [showDiffPanel, setShowDiffPanel] = useState(true);
   const [zoom, setZoom] = useState(0.9);
   const [currentPage, setCurrentPage] = useState(1);
@@ -358,7 +470,7 @@ export const ComparePdfModal: React.FC<ComparePdfModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col bg-[#181a1f] text-[#eef0f3]"
+      className="fixed inset-0 z-50 flex flex-col bg-[#1e1e1e] text-[#eef0f3]"
       role="dialog"
       aria-modal="true"
       aria-label="Side-by-Side PDF Compare"
@@ -389,7 +501,7 @@ export const ComparePdfModal: React.FC<ComparePdfModalProps> = ({
       />
 
       {/* Top Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#2d323d] bg-[#20232b] px-4 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#3e3e3e] bg-[#323232] px-4 py-2">
         <div className="flex items-center gap-2.5">
           <GitCompareArrows className="h-4.5 w-4.5 text-[var(--accent-color)]" />
           <h2 className="font-display text-sm font-semibold">Side-by-Side PDF Compare</h2>
@@ -412,18 +524,35 @@ export const ComparePdfModal: React.FC<ComparePdfModalProps> = ({
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
           <button
             type="button"
-            onClick={() => setSyncScroll((s) => !s)}
-            aria-pressed={syncScroll}
-            data-testid="compare-sync-scroll-toggle"
+            onClick={() => setPixelDiffMode((m) => !m)}
+            aria-pressed={pixelDiffMode}
+            data-testid="compare-pixel-diff-toggle"
             className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 font-medium cursor-pointer ${
-              syncScroll
-                ? 'border-[var(--accent-color)]/50 bg-[var(--accent-soft)] text-[var(--accent-color)]'
-                : 'border-[#343a47] bg-[#191c22] text-[#b4bac4] hover:bg-[#2a2f3a]'
+              pixelDiffMode
+                ? 'border-[var(--accent-color)]/60 bg-[var(--accent-soft)] text-[var(--accent-color)]'
+                : 'border-[#444444] bg-[#242424] text-[#d4d4d4] hover:bg-[#343434]'
             }`}
           >
-            {syncScroll ? <Link2 className="h-3.5 w-3.5" /> : <Link2Off className="h-3.5 w-3.5" />}
-            Sync Scroll
+            <ScanEye className="h-3.5 w-3.5" />
+            Pixel Diff Overlay
           </button>
+
+          {!pixelDiffMode && (
+            <button
+              type="button"
+              onClick={() => setSyncScroll((s) => !s)}
+              aria-pressed={syncScroll}
+              data-testid="compare-sync-scroll-toggle"
+              className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 font-medium cursor-pointer ${
+                syncScroll
+                  ? 'border-[var(--accent-color)]/50 bg-[var(--accent-soft)] text-[var(--accent-color)]'
+                  : 'border-[#444444] bg-[#242424] text-[#d4d4d4] hover:bg-[#343434]'
+              }`}
+            >
+              {syncScroll ? <Link2 className="h-3.5 w-3.5" /> : <Link2Off className="h-3.5 w-3.5" />}
+              Sync Scroll
+            </button>
+          )}
 
           <button
             type="button"
@@ -431,13 +560,13 @@ export const ComparePdfModal: React.FC<ComparePdfModalProps> = ({
             disabled={!leftDoc && !rightDoc}
             title="Swap Left and Right PDFs"
             aria-label="Swap Left and Right PDFs"
-            className="inline-flex h-7 items-center gap-1 rounded-md border border-[#343a47] bg-[#191c22] px-2 text-[#d1d5db] hover:bg-[#2a2f3a] disabled:opacity-40 cursor-pointer"
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-[#444444] bg-[#242424] px-2 text-[#d1d5db] hover:bg-[#3a3a3a] disabled:opacity-40 cursor-pointer"
           >
             <ArrowLeftRight className="h-3.5 w-3.5" />
             Swap
           </button>
 
-          <div className="flex items-center gap-0.5 rounded-md border border-[#343a47] bg-[#191c22] px-1">
+          <div className="flex items-center gap-0.5 rounded-md border border-[#444444] bg-[#242424] px-1">
             <button
               type="button"
               onClick={() => jumpToPage(currentPage - 1)}
@@ -461,7 +590,7 @@ export const ComparePdfModal: React.FC<ComparePdfModalProps> = ({
             </button>
           </div>
 
-          <div className="flex items-center gap-0.5 rounded-md border border-[#343a47] bg-[#191c22] px-1">
+          <div className="flex items-center gap-0.5 rounded-md border border-[#444444] bg-[#242424] px-1">
             <button
               type="button"
               onClick={() => {
@@ -497,7 +626,7 @@ export const ComparePdfModal: React.FC<ComparePdfModalProps> = ({
             className={`inline-flex h-7 items-center gap-1 rounded-md border px-2.5 font-medium cursor-pointer ${
               showDiffPanel
                 ? 'border-[var(--accent-color)]/50 bg-[var(--accent-soft)] text-[var(--accent-color)]'
-                : 'border-[#343a47] bg-[#191c22] text-[#b4bac4] hover:bg-[#2a2f3a]'
+                : 'border-[#444444] bg-[#242424] text-[#b4bac4] hover:bg-[#3a3a3a]'
             }`}
           >
             <FileDiff className="h-3.5 w-3.5" />
@@ -509,7 +638,7 @@ export const ComparePdfModal: React.FC<ComparePdfModalProps> = ({
             disabled={!leftDoc || !rightDoc}
             onClick={handleExportReport}
             data-testid="compare-export-report"
-            className="inline-flex h-7 items-center gap-1 rounded-md border border-[#343a47] bg-[#191c22] px-2.5 font-medium text-[#d1d5db] hover:bg-[#2a2f3a] disabled:opacity-40 cursor-pointer"
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-[#444444] bg-[#242424] px-2.5 font-medium text-[#d1d5db] hover:bg-[#3a3a3a] disabled:opacity-40 cursor-pointer"
           >
             <Download className="h-3.5 w-3.5 text-[var(--accent-color)]" />
             Export .md
@@ -527,14 +656,14 @@ export const ComparePdfModal: React.FC<ComparePdfModalProps> = ({
       </div>
 
       {/* Document Selection Bar */}
-      <div className="grid grid-cols-1 gap-2 border-b border-[#2d323d] bg-[#1b1e25] px-4 py-2 text-xs md:grid-cols-2">
+      <div className="grid grid-cols-1 gap-2 border-b border-[#3e3e3e] bg-[#262626] px-4 py-2 text-xs md:grid-cols-2">
         <div className="flex items-center gap-2">
           <span className="shrink-0 font-semibold text-[#9ca3af]">Left (Original):</span>
           <select
             value={leftDoc?.id ?? ''}
             onChange={(e) => handlePickOpenTab('left', e.target.value)}
             aria-label="Select left PDF tab"
-            className="h-7 min-w-0 flex-1 rounded border border-[#363c4a] bg-[#14161b] px-2 text-xs text-[#eef0f3]"
+            className="h-7 min-w-0 flex-1 rounded border border-[#484848] bg-[#1e1e1e] px-2 text-xs text-[#eef0f3]"
           >
             <option value="" disabled>
               Select open tab or load file...
@@ -555,7 +684,7 @@ export const ComparePdfModal: React.FC<ComparePdfModalProps> = ({
           <button
             type="button"
             onClick={() => leftInputRef.current?.click()}
-            className="inline-flex h-7 shrink-0 items-center gap-1 rounded border border-[#363c4a] bg-[#242831] px-2.5 text-[11px] font-medium hover:bg-[#2e3440] cursor-pointer"
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded border border-[#484848] bg-[#2c2c2c] px-2.5 text-[11px] font-medium hover:bg-[#2e3440] cursor-pointer"
           >
             <FileUp className="h-3 w-3 text-[var(--accent-color)]" />
             Load PDF
@@ -568,7 +697,7 @@ export const ComparePdfModal: React.FC<ComparePdfModalProps> = ({
             value={rightDoc?.id ?? ''}
             onChange={(e) => handlePickOpenTab('right', e.target.value)}
             aria-label="Select right PDF tab"
-            className="h-7 min-w-0 flex-1 rounded border border-[#363c4a] bg-[#14161b] px-2 text-xs text-[#eef0f3]"
+            className="h-7 min-w-0 flex-1 rounded border border-[#484848] bg-[#1e1e1e] px-2 text-xs text-[#eef0f3]"
           >
             <option value="" disabled>
               Select open tab or load file...
@@ -589,7 +718,7 @@ export const ComparePdfModal: React.FC<ComparePdfModalProps> = ({
           <button
             type="button"
             onClick={() => rightInputRef.current?.click()}
-            className="inline-flex h-7 shrink-0 items-center gap-1 rounded border border-[#363c4a] bg-[#242831] px-2.5 text-[11px] font-medium hover:bg-[#2e3440] cursor-pointer"
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded border border-[#484848] bg-[#2c2c2c] px-2.5 text-[11px] font-medium hover:bg-[#2e3440] cursor-pointer"
           >
             <FileUp className="h-3 w-3 text-[var(--accent-color)]" />
             Load PDF
@@ -603,103 +732,156 @@ export const ComparePdfModal: React.FC<ComparePdfModalProps> = ({
         </div>
       )}
 
+      {pixelDiffMode && leftDoc && rightDoc && (
+        <div
+          data-testid="pixel-diff-legend"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-[#3a3a3a] bg-[#242424] px-4 py-1.5 text-[11px] text-[#cccccc]"
+        >
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-xs bg-[#f43f5e]" />
+              Removed ink (Left)
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-xs bg-[#10b981]" />
+              Added ink (Right)
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-xs bg-[#f59e0b]" />
+              Color / tone shift
+            </span>
+          </div>
+          <label className="flex items-center gap-2">
+            <span className="text-[#a8a8a8]">Sensitivity Threshold</span>
+            <input
+              type="range"
+              min={10}
+              max={80}
+              value={diffThreshold}
+              onChange={(e) => setDiffThreshold(Number(e.target.value))}
+              className="w-28 accent-[var(--accent-color)]"
+            />
+            <span className="w-6 font-mono-tabular text-right">{diffThreshold}</span>
+          </label>
+        </div>
+      )}
+
       {/* Main Split Panes + Diff Summary Sidebar */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* Left Pane */}
-        <div
-          ref={leftScrollRef}
-          onScroll={() => handleSyncScroll('left')}
-          data-testid="compare-left-pane"
-          className="flex-1 overflow-auto border-r border-[#2d323d] bg-[#14161a] p-5"
-        >
-          {loadingSide === 'left' ? (
-            <div className="flex h-full items-center justify-center gap-2 text-xs text-[#9ca3af]">
-              <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-color)]" />
-              Loading left PDF...
+        {pixelDiffMode && leftDoc && rightDoc ? (
+          <div
+            data-testid="compare-pixel-diff-pane"
+            className="flex-1 overflow-auto bg-[#1e1e1e] p-6"
+          >
+            <PixelDiffPageCanvas
+              leftProxy={leftDoc.proxy}
+              rightProxy={rightDoc.proxy}
+              leftPageCount={leftDoc.pageCount}
+              rightPageCount={rightDoc.pageCount}
+              pageNumber={currentPage}
+              zoom={zoom}
+              threshold={diffThreshold}
+            />
+          </div>
+        ) : (
+          <>
+            {/* Left Pane */}
+            <div
+              ref={leftScrollRef}
+              onScroll={() => handleSyncScroll('left')}
+              data-testid="compare-left-pane"
+              className="flex-1 overflow-auto border-r border-[#3a3a3a] bg-[#1e1e1e] p-5"
+            >
+              {loadingSide === 'left' ? (
+                <div className="flex h-full items-center justify-center gap-2 text-xs text-[#a8a8a8]">
+                  <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-color)]" />
+                  Loading left PDF...
+                </div>
+              ) : !leftDoc ? (
+                <div className="flex h-full flex-col items-center justify-center gap-3 text-center text-xs text-[#a8a8a8]">
+                  <GitCompareArrows className="h-8 w-8 opacity-40" />
+                  <p>Select an open tab or load a local PDF for the left pane.</p>
+                  <button
+                    type="button"
+                    onClick={() => leftInputRef.current?.click()}
+                    className="rounded-lg bg-[var(--accent-color)] px-4 py-2 font-semibold text-white cursor-pointer"
+                  >
+                    Choose Left PDF
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {Array.from({ length: leftDoc.pageCount }, (_, i) => i + 1).map((pageNum) => (
+                    <ComparePageCanvas
+                      key={`L-${leftDoc.id}-${pageNum}`}
+                      proxy={leftDoc.proxy}
+                      pageNumber={pageNum}
+                      zoom={zoom}
+                      status={diffByPage.get(pageNum)?.status}
+                    />
+                  ))}
+                </div>
+              )}
             </div>
-          ) : !leftDoc ? (
-            <div className="flex h-full flex-col items-center justify-center gap-3 text-center text-xs text-[#9ca3af]">
-              <GitCompareArrows className="h-8 w-8 opacity-40" />
-              <p>Select an open tab or load a local PDF for the left pane.</p>
-              <button
-                type="button"
-                onClick={() => leftInputRef.current?.click()}
-                className="rounded-lg bg-[var(--accent-color)] px-4 py-2 font-semibold text-white cursor-pointer"
-              >
-                Choose Left PDF
-              </button>
-            </div>
-          ) : (
-            <div className="space-y-4">
-              {Array.from({ length: leftDoc.pageCount }, (_, i) => i + 1).map((pageNum) => (
-                <ComparePageCanvas
-                  key={`L-${leftDoc.id}-${pageNum}`}
-                  proxy={leftDoc.proxy}
-                  pageNumber={pageNum}
-                  zoom={zoom}
-                  status={diffByPage.get(pageNum)?.status}
-                />
-              ))}
-            </div>
-          )}
-        </div>
 
-        {/* Right Pane */}
-        <div
-          ref={rightScrollRef}
-          onScroll={() => handleSyncScroll('right')}
-          data-testid="compare-right-pane"
-          className="flex-1 overflow-auto bg-[#14161a] p-5"
-        >
-          {loadingSide === 'right' ? (
-            <div className="flex h-full items-center justify-center gap-2 text-xs text-[#9ca3af]">
-              <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-color)]" />
-              Loading right PDF...
+            {/* Right Pane */}
+            <div
+              ref={rightScrollRef}
+              onScroll={() => handleSyncScroll('right')}
+              data-testid="compare-right-pane"
+              className="flex-1 overflow-auto bg-[#1e1e1e] p-5"
+            >
+              {loadingSide === 'right' ? (
+                <div className="flex h-full items-center justify-center gap-2 text-xs text-[#a8a8a8]">
+                  <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-color)]" />
+                  Loading right PDF...
+                </div>
+              ) : !rightDoc ? (
+                <div className="flex h-full flex-col items-center justify-center gap-3 text-center text-xs text-[#a8a8a8]">
+                  <FileDiff className="h-8 w-8 opacity-40" />
+                  <p>Select a revised PDF to compare side by side or run a pixel diff overlay.</p>
+                  <div className="flex flex-wrap justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => rightInputRef.current?.click()}
+                      className="rounded-lg bg-[var(--accent-color)] px-4 py-2 font-semibold text-white cursor-pointer"
+                    >
+                      Choose Right PDF
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="compare-load-sample-report"
+                      onClick={() => handleLoadSampleRight('Quarterly_Engineering_Report.pdf')}
+                      className="rounded-lg border border-[#444444] bg-[#2a2a2a] px-3 py-2 font-medium text-[#e6e6e6] hover:bg-[#383838] cursor-pointer"
+                    >
+                      Compare with Sample Report
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {Array.from({ length: rightDoc.pageCount }, (_, i) => i + 1).map((pageNum) => (
+                    <ComparePageCanvas
+                      key={`R-${rightDoc.id}-${pageNum}`}
+                      proxy={rightDoc.proxy}
+                      pageNumber={pageNum}
+                      zoom={zoom}
+                      status={diffByPage.get(pageNum)?.status}
+                    />
+                  ))}
+                </div>
+              )}
             </div>
-          ) : !rightDoc ? (
-            <div className="flex h-full flex-col items-center justify-center gap-3 text-center text-xs text-[#9ca3af]">
-              <FileDiff className="h-8 w-8 opacity-40" />
-              <p>Select a revised PDF to compare side by side with synced scrolling.</p>
-              <div className="flex flex-wrap justify-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => rightInputRef.current?.click()}
-                  className="rounded-lg bg-[var(--accent-color)] px-4 py-2 font-semibold text-white cursor-pointer"
-                >
-                  Choose Right PDF
-                </button>
-                <button
-                  type="button"
-                  data-testid="compare-load-sample-report"
-                  onClick={() => handleLoadSampleRight('Quarterly_Engineering_Report.pdf')}
-                  className="rounded-lg border border-[#363c4a] bg-[#242831] px-3 py-2 font-medium text-[#e6e8ec] hover:bg-[#2e3440] cursor-pointer"
-                >
-                  Compare with Sample Report
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-4">
-              {Array.from({ length: rightDoc.pageCount }, (_, i) => i + 1).map((pageNum) => (
-                <ComparePageCanvas
-                  key={`R-${rightDoc.id}-${pageNum}`}
-                  proxy={rightDoc.proxy}
-                  pageNumber={pageNum}
-                  zoom={zoom}
-                  status={diffByPage.get(pageNum)?.status}
-                />
-              ))}
-            </div>
-          )}
-        </div>
+          </>
+        )}
 
         {/* Diff Summary Sidebar */}
         {showDiffPanel && (
           <aside
-            className="flex w-72 shrink-0 flex-col border-l border-[#2d323d] bg-[#1e2128] text-xs"
+            className="flex w-72 shrink-0 flex-col border-l border-[#3e3e3e] bg-[#262626] text-xs"
             data-testid="compare-diff-summary-panel"
           >
-            <div className="flex items-center justify-between border-b border-[#2d323d] px-3 py-2.5">
+            <div className="flex items-center justify-between border-b border-[#3e3e3e] px-3 py-2.5">
               <span className="font-display text-xs font-semibold">Text Diff Summary</span>
               <span className="font-mono-tabular text-[11px] text-[#8f96a3]">
                 {diffs.length} page{diffs.length === 1 ? '' : 's'}
@@ -708,7 +890,7 @@ export const ComparePdfModal: React.FC<ComparePdfModalProps> = ({
 
             <div className="flex-1 space-y-2 overflow-y-auto p-3">
               {!leftDoc || !rightDoc ? (
-                <p className="rounded-lg border border-dashed border-[#343a47] p-4 text-center text-[11px] text-[#8f96a3]">
+                <p className="rounded-lg border border-dashed border-[#444444] p-4 text-center text-[11px] text-[#8f96a3]">
                   Load both PDFs to inspect page-by-page text differences and similarity scores.
                 </p>
               ) : diffs.length === 0 ? (
@@ -722,7 +904,7 @@ export const ComparePdfModal: React.FC<ComparePdfModalProps> = ({
                       ? 'border-emerald-500/40 bg-emerald-500/10'
                       : d.status === 'removed-only'
                       ? 'border-rose-500/40 bg-rose-500/10'
-                      : 'border-[#2d323d] bg-[#242831]';
+                      : 'border-[#3e3e3e] bg-[#2c2c2c]';
                   return (
                     <button
                       key={d.pageNumber}

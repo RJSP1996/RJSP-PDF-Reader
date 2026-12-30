@@ -4,6 +4,7 @@ import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { getDocument, PasswordResponses } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import {
   computePdfPermissionsBitmask,
+  decryptPdfBytes,
   encryptPdfBytes,
   isPdfEncryptedBytes,
   md5Bytes,
@@ -139,4 +140,56 @@ test('encryptPdfBytes creates a real RC4-128 PDF enforced by pdfjs-dist', async 
   const ownerPdf = await ownerTask.promise;
   assert.equal(ownerPdf.numPages, 1);
   await ownerTask.destroy();
+});
+
+test('decryptPdfBytes unlocks RC4-128 PDF with user or owner password and rejects wrong password', async () => {
+  const doc = await PDFDocument.create();
+  doc.setTitle('Protected Contract');
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const page = doc.addPage([612, 792]);
+  page.drawText('Signed Agreement Ready To Unlock', {
+    x: 64,
+    y: 700,
+    size: 14,
+    font,
+    color: rgb(0.1, 0.1, 0.1),
+  });
+  const plainBytes = await doc.save();
+
+  const encrypted = await encryptPdfBytes(plainBytes, {
+    userPassword: 'open-pw',
+    ownerPassword: 'admin-pw',
+    permissions: {
+      allowPrint: true,
+      allowCopy: false,
+      allowModify: false,
+      allowAnnotate: false,
+    },
+    fileId: new Uint8Array([9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 1, 2, 3, 4, 5, 6]),
+  });
+  assert.equal(isPdfEncryptedBytes(encrypted), true);
+
+  // Wrong password must reject
+  await assert.rejects(() => decryptPdfBytes(encrypted, 'nope'), /Incorrect password/);
+
+  // Unlock with User password
+  const unlockedByUser = await decryptPdfBytes(encrypted, 'open-pw');
+  assert.equal(isPdfEncryptedBytes(unlockedByUser), false);
+  const userLoaded = await PDFDocument.load(unlockedByUser);
+  assert.equal(userLoaded.getTitle(), 'Protected Contract');
+
+  // Verify pdfjs-dist reads unlocked PDF without any password prompt
+  const noPwTask = getDocument({ data: unlockedByUser.slice(), useWorkerFetch: false });
+  const noPwPdf = await noPwTask.promise;
+  assert.equal(noPwPdf.numPages, 1);
+  const textContent = await (await noPwPdf.getPage(1)).getTextContent();
+  const fullText = textContent.items.map((it: any) => it.str || '').join(' ');
+  assert.ok(fullText.includes('Signed Agreement Ready To Unlock'));
+  await noPwTask.destroy();
+
+  // Unlock with Owner password
+  const unlockedByOwner = await decryptPdfBytes(encrypted, 'admin-pw');
+  assert.equal(isPdfEncryptedBytes(unlockedByOwner), false);
+  const ownerLoaded = await PDFDocument.load(unlockedByOwner);
+  assert.equal(ownerLoaded.getTitle(), 'Protected Contract');
 });

@@ -658,4 +658,116 @@ export function formatCompareReportMarkdown(
   return lines.join('\n');
 }
 
+export function stripRjspStateMarker(subject: string | undefined): string {
+  if (!subject) return '';
+  const idx = subject.indexOf('RJSP_STATE_V1:');
+  return (idx >= 0 ? subject.slice(0, idx) : subject).trim();
+}
 
+export function flattenOutlineNodes(
+  nodes: Array<{ id: string; title: string; pageNumber: number | null; children?: any[] }>,
+  maxPage: number
+): Array<{ id: string; title: string; pageNumber: number }> {
+  const result: Array<{ id: string; title: string; pageNumber: number }> = [];
+  const walk = (list: typeof nodes) => {
+    for (const node of list) {
+      if (node.title && node.title.trim()) {
+        const rawPage = typeof node.pageNumber === 'number' && Number.isFinite(node.pageNumber)
+          ? Math.round(node.pageNumber)
+          : 1;
+        result.push({
+          id: node.id || `out-${result.length + 1}`,
+          title: node.title.trim(),
+          pageNumber: Math.min(Math.max(1, rawPage), Math.max(1, maxPage)),
+        });
+      }
+      if (Array.isArray(node.children) && node.children.length > 0) {
+        walk(node.children);
+      }
+    }
+  };
+  walk(nodes);
+  return result;
+}
+
+export interface PixelDiffResult {
+  diffRgba: Uint8ClampedArray;
+  changedPixels: number;
+  totalPixels: number;
+  changePercent: number;
+}
+
+/**
+ * Computes a directional visual pixel diff RGBA buffer comparing two equal-sized images.
+ * - Removed ink (darker on left): rose-coral (#f43f5e)
+ * - Added ink (darker on right): emerald (#10b981)
+ * - Altered / chromatic difference: warm amber (#f59e0b)
+ * - Unchanged pixels: subtle light grayscale so document layout remains readable
+ */
+export function computePixelDiffImageData(
+  leftRgba: Uint8ClampedArray,
+  rightRgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  threshold = 28
+): PixelDiffResult {
+  const totalPixels = Math.max(0, width * height);
+  const out = new Uint8ClampedArray(totalPixels * 4);
+  const safeThreshold = Math.max(1, Math.min(255, threshold));
+  let changedPixels = 0;
+
+  for (let i = 0; i < totalPixels; i++) {
+    const idx = i * 4;
+    const r1 = leftRgba[idx] ?? 255;
+    const g1 = leftRgba[idx + 1] ?? 255;
+    const b1 = leftRgba[idx + 2] ?? 255;
+    const r2 = rightRgba[idx] ?? 255;
+    const g2 = rightRgba[idx + 1] ?? 255;
+    const b2 = rightRgba[idx + 2] ?? 255;
+
+    const delta = Math.max(Math.abs(r1 - r2), Math.abs(g1 - g2), Math.abs(b1 - b2));
+    if (delta > safeThreshold) {
+      changedPixels += 1;
+      const lum1 = 0.299 * r1 + 0.587 * g1 + 0.114 * b1;
+      const lum2 = 0.299 * r2 + 0.587 * g2 + 0.114 * b2;
+      const lumThreshold = Math.max(safeThreshold * 0.9, delta * 0.55);
+      if (lum1 - lum2 > lumThreshold) {
+        // Darker on right => Added ink (emerald)
+        out[idx] = 16;
+        out[idx + 1] = 185;
+        out[idx + 2] = 129;
+        out[idx + 3] = 255;
+      } else if (lum2 - lum1 > lumThreshold) {
+        // Darker on left => Removed ink (rose)
+        out[idx] = 244;
+        out[idx + 1] = 63;
+        out[idx + 2] = 94;
+        out[idx + 3] = 255;
+      } else {
+        // Color/tone shifted => amber
+        out[idx] = 245;
+        out[idx + 1] = 158;
+        out[idx + 2] = 11;
+        out[idx + 3] = 255;
+      }
+    } else {
+      // Muted background context (softened white/gray)
+      const lum = Math.round(0.299 * r2 + 0.587 * g2 + 0.114 * b2);
+      const faded = Math.round(lum * 0.42 + 255 * 0.58);
+      out[idx] = faded;
+      out[idx + 1] = faded;
+      out[idx + 2] = faded;
+      out[idx + 3] = 255;
+    }
+  }
+
+  const changePercent =
+    totalPixels > 0 ? Math.round((changedPixels / totalPixels) * 10000) / 100 : 0;
+
+  return {
+    diffRgba: out,
+    changedPixels,
+    totalPixels,
+    changePercent,
+  };
+}
