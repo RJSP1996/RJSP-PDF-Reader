@@ -1,8 +1,11 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+const versionArg = process.argv.find((arg) => arg.startsWith('--rjsp-version='));
+const appVersion = versionArg ? versionArg.slice('--rjsp-version='.length) : '1.1.1';
+
 contextBridge.exposeInMainWorld('rjspDesktop', {
   isDesktop: true,
-  appVersion: '1.0.0',
+  appVersion,
   platform: process.platform,
   minimizeWindow: () => ipcRenderer.send('rjsp:win-minimize'),
   toggleMaximizeWindow: () => ipcRenderer.send('rjsp:win-toggle-max'),
@@ -24,4 +27,7 @@ contextBridge.exposeInMainWorld('rjspDesktop', {
   loadSettings: () => ipcRenderer.invoke('rjsp:load-settings'),
   saveSettings: (settings) => ipcRenderer.invoke('rjsp:save-settings', settings),
   setFileAssociation: (enabled) => ipcRenderer.invoke('rjsp:set-file-association', Boolean(enabled)),
+  setContextMenu: (enabled) => ipcRenderer.invoke('rjsp:set-context-menu', Boolean(enabled)),
+  loadSessionTabs: () => ipcRenderer.invoke('rjsp:load-session-tabs'),
+  saveSessionTabs: (session) => ipcRenderer.invoke('rjsp:save-session-tabs', session),
 });

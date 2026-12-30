@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { TextLayer, type PDFDocumentProxy } from 'pdfjs-dist';
 import { StickyNote, X } from 'lucide-react';
-import type { AnnotationTool, PdfAnnotation, PdfPoint } from '../types/pdf';
+import type { AnnotationTool, PageFilterMode, PdfAnnotation, PdfPoint } from '../types/pdf';
 import { clampNormCoord } from '../engine/pdfUtils';
+import { resizeAnnotation, translateAnnotation } from '../engine/annotationHistory';
 
 interface PdfPageViewProps {
   proxy: PDFDocumentProxy;
@@ -11,6 +12,7 @@ interface PdfPageViewProps {
   baseHeight: number;
   zoom: number;
   rotation: number;
+  pageFilter: PageFilterMode;
   isWithinWindow: boolean;
   activeTool: AnnotationTool;
   annotationColor: string;
@@ -23,7 +25,7 @@ interface PdfPageViewProps {
   isSearchFocusPage: boolean;
   onSelectAnnotation: (id: string | null) => void;
   onAddAnnotation: (ann: PdfAnnotation) => void;
-  onUpdateAnnotation: (id: string, patch: Partial<PdfAnnotation>) => void;
+  onUpdateAnnotation: (id: string, patch: Partial<PdfAnnotation>, recordHistory?: boolean) => void;
   onDeleteAnnotation: (id: string) => void;
 }
 
@@ -34,6 +36,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
   baseHeight,
   zoom,
   rotation,
+  pageFilter,
   isWithinWindow,
   activeTool,
   annotationColor,
@@ -55,7 +58,13 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
   const [renderedKey, setRenderedKey] = useState<string>('');
   const [draftAnn, setDraftAnn] = useState<PdfAnnotation | null>(null);
   const [openNoteId, setOpenNoteId] = useState<string | null>(null);
+  const [previewAnn, setPreviewAnn] = useState<PdfAnnotation | null>(null);
   const dragOriginRef = useRef<PdfPoint | null>(null);
+  const transformRef = useRef<{
+    mode: 'move' | 'resize';
+    origAnn: PdfAnnotation;
+    startPt: PdfPoint;
+  } | null>(null);
 
   const isRotatedOdd = rotation % 180 !== 0;
   const displayWidth = Math.max(120, Math.round((isRotatedOdd ? baseHeight : baseWidth) * zoom));
@@ -173,7 +182,26 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
     };
   };
 
-  const isDrawingTool = activeTool !== 'select' && activeTool !== 'hand';
+  const isDrawingTool = activeTool !== 'select' && activeTool !== 'hand' && activeTool !== 'signature';
+
+  const startTransform = (
+    e: React.PointerEvent,
+    ann: PdfAnnotation,
+    mode: 'move' | 'resize'
+  ) => {
+    if (e.button !== 0 || isDrawingTool) return;
+    e.stopPropagation();
+    e.preventDefault();
+    onSelectAnnotation(ann.id);
+    const pt = toNormPoint(e as React.PointerEvent<HTMLDivElement>);
+    transformRef.current = {
+      mode,
+      origAnn: ann,
+      startPt: pt,
+    };
+    setPreviewAnn(ann);
+    overlayRef.current?.setPointerCapture?.(e.pointerId);
+  };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!isDrawingTool || e.button !== 0) return;
@@ -224,19 +252,50 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (transformRef.current) {
+      const pt = toNormPoint(e);
+      const { mode, origAnn, startPt } = transformRef.current;
+      if (mode === 'move') {
+        setPreviewAnn(translateAnnotation(origAnn, pt.x - startPt.x, pt.y - startPt.y));
+      } else {
+        setPreviewAnn(
+          resizeAnnotation(
+            origAnn,
+            origAnn.width + (pt.x - startPt.x),
+            origAnn.height + (pt.y - startPt.y)
+          )
+        );
+      }
+      return;
+    }
+
     if (!draftAnn || !dragOriginRef.current) return;
     const pt = toNormPoint(e);
     const orig = dragOriginRef.current;
 
     if (draftAnn.type === 'freehand') {
-      setDraftAnn((prev) =>
-        prev
-          ? {
-              ...prev,
-              points: [...(prev.points || []), pt],
-            }
-          : null
-      );
+      setDraftAnn((prev) => {
+        if (!prev) return null;
+        const pts = [...(prev.points || []), pt];
+        let minX = pts[0].x;
+        let maxX = pts[0].x;
+        let minY = pts[0].y;
+        let maxY = pts[0].y;
+        for (const p of pts) {
+          if (p.x < minX) minX = p.x;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.y > maxY) maxY = p.y;
+        }
+        return {
+          ...prev,
+          x: minX,
+          y: minY,
+          width: Math.max(0.015, maxX - minX),
+          height: Math.max(0.015, maxY - minY),
+          points: pts,
+        };
+      });
       return;
     }
 
@@ -270,6 +329,31 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
   };
 
   const handlePointerUp = () => {
+    if (transformRef.current && previewAnn) {
+      const orig = transformRef.current.origAnn;
+      const changed =
+        Math.abs(previewAnn.x - orig.x) > 0.001 ||
+        Math.abs(previewAnn.y - orig.y) > 0.001 ||
+        Math.abs(previewAnn.width - orig.width) > 0.001 ||
+        Math.abs(previewAnn.height - orig.height) > 0.001;
+      if (changed) {
+        onUpdateAnnotation(
+          orig.id,
+          {
+            x: previewAnn.x,
+            y: previewAnn.y,
+            width: previewAnn.width,
+            height: previewAnn.height,
+            points: previewAnn.points,
+          },
+          true
+        );
+      }
+      transformRef.current = null;
+      setPreviewAnn(null);
+      return;
+    }
+
     if (!draftAnn) return;
     dragOriginRef.current = null;
     const hasSize =
@@ -284,7 +368,10 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
     setDraftAnn(null);
   };
 
-  const allAnnotations = draftAnn ? [...annotations, draftAnn] : annotations;
+  const baseAnnotations = previewAnn
+    ? annotations.map((a) => (a.id === previewAnn.id ? previewAnn : a))
+    : annotations;
+  const allAnnotations = draftAnn ? [...baseAnnotations, draftAnn] : baseAnnotations;
 
   const renderSvgAnnotation = (ann: PdfAnnotation) => {
     const isSelected = ann.id === selectedAnnotationId;
@@ -471,11 +558,17 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
           : 'shadow-[0_10px_30px_rgba(0,0,0,0.38)]'
       }`}
     >
-      {/* PDF.js Canvas Layer */}
+      {/* PDF.js Canvas Layer (page filter applies here only) */}
       <canvas
         ref={canvasRef}
         data-testid={`pdf-page-canvas-${pageNumber}`}
-        className="block h-full w-full"
+        className={`block h-full w-full transition-[filter] duration-200 ${
+          pageFilter === 'invert'
+            ? 'pdf-filter-invert'
+            : pageFilter === 'sepia'
+            ? 'pdf-filter-sepia'
+            : ''
+        }`}
       />
 
       {!renderedKey && (
@@ -512,6 +605,61 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
           {allAnnotations.map(renderSvgAnnotation)}
         </svg>
 
+        {/* Interactive Bounding Box + Drag/Resize Handle for Selected Annotation */}
+        {allAnnotations
+          .filter((a) => a.id === selectedAnnotationId && a.type !== 'note')
+          .map((ann) => (
+            <div
+              key={`sel-${ann.id}`}
+              style={{
+                left: `${ann.x * 100}%`,
+                top: `${ann.y * 100}%`,
+                width: `${Math.max(2, ann.width * 100)}%`,
+                height: `${Math.max(2, ann.height * 100)}%`,
+              }}
+              onPointerDown={(e) => startTransform(e, ann, 'move')}
+              onClick={(e) => e.stopPropagation()}
+              data-testid={`annotation-selection-${ann.id}`}
+              className="pointer-events-auto absolute z-20 cursor-move rounded-[2px] border border-dashed border-[var(--accent-color)] bg-[var(--accent-color)]/5"
+            >
+              <button
+                type="button"
+                aria-label="Resize annotation"
+                onPointerDown={(e) => startTransform(e, ann, 'resize')}
+                className="absolute -right-1.5 -bottom-1.5 h-3 w-3 cursor-nwse-resize rounded-sm border border-white bg-[var(--accent-color)] shadow"
+              />
+            </div>
+          ))}
+
+        {/* Signature Image Stamps */}
+        {allAnnotations
+          .filter((a) => a.type === 'signature' && a.imageDataUrl)
+          .map((ann) => (
+            <div
+              key={ann.id}
+              style={{
+                left: `${ann.x * 100}%`,
+                top: `${ann.y * 100}%`,
+                width: `${ann.width * 100}%`,
+                height: `${ann.height * 100}%`,
+                opacity: ann.opacity,
+              }}
+              onPointerDown={(e) => startTransform(e, ann, 'move')}
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelectAnnotation(ann.id);
+              }}
+              className="pointer-events-auto absolute z-15 cursor-move"
+            >
+              <img
+                src={ann.imageDataUrl}
+                alt="Signature"
+                draggable={false}
+                className="h-full w-full object-contain select-none"
+              />
+            </div>
+          ))}
+
         {/* Sticky Note & Text Comment Overlays */}
         {allAnnotations
           .filter((a) => a.type === 'note' || a.type === 'text')
@@ -524,6 +672,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
                   style={{
                     left: `${ann.x * 100}%`,
                     top: `${ann.y * 100}%`,
+                    width: `${Math.max(14, ann.width * 100)}%`,
                     color: ann.color,
                     opacity: ann.opacity,
                   }}
@@ -531,7 +680,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
                     e.stopPropagation();
                     onSelectAnnotation(ann.id);
                   }}
-                  className={`pointer-events-auto absolute max-w-[240px] rounded px-1.5 py-0.5 text-xs font-medium cursor-pointer ${
+                  className={`pointer-events-auto absolute z-25 rounded px-1.5 py-0.5 text-xs font-medium cursor-text ${
                     isSelected ? 'bg-black/10 ring-1 ring-[var(--accent-color)]' : 'hover:bg-black/5'
                   }`}
                 >
@@ -552,18 +701,25 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
               <div
                 key={ann.id}
                 style={{ left: `${ann.x * 100}%`, top: `${ann.y * 100}%` }}
-                className="pointer-events-auto absolute z-20"
+                className="pointer-events-auto absolute z-30"
               >
                 <button
                   type="button"
+                  onPointerDown={(e) => {
+                    if (!isOpen) startTransform(e, ann, 'move');
+                  }}
                   onClick={(e) => {
                     e.stopPropagation();
                     onSelectAnnotation(ann.id);
+                  }}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
                     setOpenNoteId(isOpen ? null : ann.id);
                   }}
-                  aria-label="Toggle Sticky Note"
+                  aria-label="Toggle Sticky Note (Double-click to edit)"
+                  title="Drag to move · Double-click to open"
                   style={{ backgroundColor: ann.color, opacity: ann.opacity }}
-                  className={`flex h-6 w-6 items-center justify-center rounded shadow-md transition-transform hover:scale-110 cursor-pointer ${
+                  className={`flex h-6 w-6 items-center justify-center rounded shadow-md transition-transform hover:scale-110 cursor-move ${
                     isSelected ? 'ring-2 ring-slate-900' : ''
                   }`}
                 >

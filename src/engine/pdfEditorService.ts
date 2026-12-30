@@ -1,8 +1,17 @@
-import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib';
+import {
+  PDFArray,
+  PDFDocument,
+  PDFName,
+  PDFString,
+  StandardFonts,
+  degrees,
+  rgb,
+} from 'pdf-lib';
 import type { PdfAnnotation, UserBookmark } from '../types/pdf';
 import { hexToRgbNorm } from './pdfUtils';
 
 const RJSP_MARKER_SUBJECT_PREFIX = 'RJSP_STATE_V1:';
+const RJSP_ANNOT_PREFIX = 'rjsp-ann-';
 
 export interface EmbeddedRjspState {
   annotations: PdfAnnotation[];
@@ -24,6 +33,165 @@ export function extractEmbeddedRjspState(subject: string): EmbeddedRjspState | n
   }
 }
 
+function dataUrlToBytes(dataUrl: string): { bytes: Uint8Array; isPng: boolean } | null {
+  const match = dataUrl.match(/^data:image\/(png|jpeg|jpg);base64,(.+)$/i);
+  if (!match) return null;
+  const isPng = match[1].toLowerCase() === 'png';
+  const binary = atob(match[2]);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return { bytes, isPng };
+}
+
+function stripPreviousRjspAnnots(pdfDoc: PDFDocument, page: ReturnType<PDFDocument['getPages']>[number]): void {
+  const annotsObj = page.node.Annots();
+  if (!annotsObj) return;
+  const keepRefs: any[] = [];
+  for (let i = 0; i < annotsObj.size(); i++) {
+    const ref = annotsObj.get(i);
+    const dict = pdfDoc.context.lookup(ref) as any;
+    const nm = dict?.get?.(PDFName.of('NM'));
+    const nmStr = nm?.decodeText ? nm.decodeText() : '';
+    if (!nmStr.startsWith(RJSP_ANNOT_PREFIX)) {
+      keepRefs.push(ref);
+    }
+  }
+  const nextArr = pdfDoc.context.obj(keepRefs);
+  page.node.set(PDFName.of('Annots'), nextArr);
+}
+
+function attachNativeAnnot(
+  pdfDoc: PDFDocument,
+  page: ReturnType<PDFDocument['getPages']>[number],
+  ann: PdfAnnotation,
+  rect: [number, number, number, number],
+  color: { r: number; g: number; b: number },
+  pageHeight: number,
+  pageWidth: number
+): void {
+  const nm = PDFString.of(`${RJSP_ANNOT_PREFIX}${ann.id}`);
+  const tAuthor = PDFString.of(ann.author || 'RJSP User');
+  const contents = PDFString.of(ann.text || (ann.type === 'signature' ? 'Signature' : ''));
+  const base: Record<string, any> = {
+    Type: PDFName.of('Annot'),
+    NM: nm,
+    T: tAuthor,
+    Rect: rect,
+    F: 4, // Print flag
+    C: [color.r, color.g, color.b],
+    CA: Math.min(1, Math.max(0.1, ann.opacity)),
+    Contents: contents,
+  };
+
+  let annotDict: Record<string, any> | null = null;
+  const [x1, y1, x2, y2] = rect;
+
+  switch (ann.type) {
+    case 'highlight':
+      annotDict = {
+        ...base,
+        Subtype: PDFName.of('Highlight'),
+        CA: Math.min(0.45, ann.opacity),
+        QuadPoints: [x1, y2, x2, y2, x1, y1, x2, y1],
+      };
+      break;
+    case 'underline':
+      annotDict = {
+        ...base,
+        Subtype: PDFName.of('Underline'),
+        QuadPoints: [x1, y2, x2, y2, x1, y1, x2, y1],
+      };
+      break;
+    case 'strikethrough':
+      annotDict = {
+        ...base,
+        Subtype: PDFName.of('StrikeOut'),
+        QuadPoints: [x1, y2, x2, y2, x1, y1, x2, y1],
+      };
+      break;
+    case 'note':
+      annotDict = {
+        ...base,
+        Subtype: PDFName.of('Text'),
+        Name: PDFName.of('Comment'),
+        Open: false,
+      };
+      break;
+    case 'text':
+      annotDict = {
+        ...base,
+        Subtype: PDFName.of('FreeText'),
+        DA: PDFString.of(
+          `/Helv 11 Tf ${color.r.toFixed(2)} ${color.g.toFixed(2)} ${color.b.toFixed(2)} rg`
+        ),
+        BS: pdfDoc.context.obj({ W: 0 }),
+      };
+      break;
+    case 'rectangle':
+      annotDict = {
+        ...base,
+        Subtype: PDFName.of('Square'),
+        BS: pdfDoc.context.obj({ W: Math.max(1, ann.strokeWidth) }),
+      };
+      break;
+    case 'circle':
+      annotDict = {
+        ...base,
+        Subtype: PDFName.of('Circle'),
+        BS: pdfDoc.context.obj({ W: Math.max(1, ann.strokeWidth) }),
+      };
+      break;
+    case 'line':
+    case 'arrow': {
+      if (ann.points && ann.points.length >= 2) {
+        const p0 = ann.points[0];
+        const p1 = ann.points[ann.points.length - 1];
+        annotDict = {
+          ...base,
+          Subtype: PDFName.of('Line'),
+          L: [p0.x * pageWidth, pageHeight - p0.y * pageHeight, p1.x * pageWidth, pageHeight - p1.y * pageHeight],
+          LE: [PDFName.of('None'), PDFName.of(ann.type === 'arrow' ? 'OpenArrow' : 'None')],
+          BS: pdfDoc.context.obj({ W: Math.max(1, ann.strokeWidth) }),
+        };
+      }
+      break;
+    }
+    case 'freehand': {
+      if (ann.points && ann.points.length >= 2) {
+        const inkCoords: number[] = [];
+        for (const pt of ann.points) {
+          inkCoords.push(pt.x * pageWidth, pageHeight - pt.y * pageHeight);
+        }
+        annotDict = {
+          ...base,
+          Subtype: PDFName.of('Ink'),
+          InkList: [inkCoords],
+          BS: pdfDoc.context.obj({ W: Math.max(1, ann.strokeWidth) }),
+        };
+      }
+      break;
+    }
+    case 'signature':
+      annotDict = {
+        ...base,
+        Subtype: PDFName.of('Stamp'),
+        Name: PDFName.of('Draft'),
+      };
+      break;
+  }
+
+  if (!annotDict) return;
+  const annotRef = pdfDoc.context.register(pdfDoc.context.obj(annotDict));
+  let annots = page.node.Annots();
+  if (!annots) {
+    annots = pdfDoc.context.obj([]) as PDFArray;
+    page.node.set(PDFName.of('Annots'), annots);
+  }
+  annots.push(annotRef);
+}
+
 export async function savePdfWithEdits(
   originalBytes: Uint8Array,
   options: {
@@ -37,7 +205,7 @@ export async function savePdfWithEdits(
   const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const pages = pdfDoc.getPages();
 
-  // Apply page rotations
+  // Apply page rotations & strip any prior RJSP-managed /Annots to prevent duplicates
   for (let i = 0; i < pages.length; i++) {
     const pageNum = i + 1;
     const extraRot = options.pageRotations[pageNum] ?? 0;
@@ -45,9 +213,10 @@ export async function savePdfWithEdits(
       const current = pages[i].getRotation().angle;
       pages[i].setRotation(degrees((current + extraRot) % 360));
     }
+    stripPreviousRjspAnnots(pdfDoc, pages[i]);
   }
 
-  // Render annotations directly into PDF page streams so any viewer displays them
+  // Render annotations visually AND attach native PDF /Annots dicts for Acrobat/Edge compatibility
   for (const ann of options.annotations) {
     const page = pages[ann.pageNumber - 1];
     if (!page) continue;
@@ -56,8 +225,8 @@ export async function savePdfWithEdits(
     const pdfColor = rgb(color.r, color.g, color.b);
 
     const x = ann.x * width;
-    const w = Math.max(2, ann.width * width);
-    const h = Math.max(2, ann.height * height);
+    const w = Math.max(4, ann.width * width);
+    const h = Math.max(4, ann.height * height);
     // Convert top-down normalized coordinates to bottom-up PDF coordinates
     const yBottom = height - (ann.y + ann.height) * height;
     const yTop = height - ann.y * height;
@@ -210,6 +379,37 @@ export async function savePdfWithEdits(
         }
         break;
       }
+      case 'signature': {
+        if (ann.imageDataUrl) {
+          const decoded = dataUrlToBytes(ann.imageDataUrl);
+          if (decoded) {
+            const embedded = decoded.isPng
+              ? await pdfDoc.embedPng(decoded.bytes)
+              : await pdfDoc.embedJpg(decoded.bytes);
+            page.drawImage(embedded, {
+              x,
+              y: yBottom,
+              width: w,
+              height: h,
+              opacity: ann.opacity,
+            });
+          }
+        }
+        break;
+      }
+    }
+
+    // Attach native PDF annotation dictionary for Acrobat, Edge, Chrome & Preview
+    try {
+      const rect: [number, number, number, number] = [
+        Math.max(0, x),
+        Math.max(0, yBottom),
+        Math.min(width, x + w),
+        Math.min(height, yBottom + h),
+      ];
+      attachNativeAnnot(pdfDoc, page, ann, rect, color, height, width);
+    } catch {
+      // Never abort save if a custom viewer rejects an optional /Annot entry
     }
   }
 
@@ -220,7 +420,9 @@ export async function savePdfWithEdits(
     bookmarks: options.bookmarks,
   });
   pdfDoc.setSubject(
-    baseSubject ? `${baseSubject} ${RJSP_MARKER_SUBJECT_PREFIX}${payload}` : `${RJSP_MARKER_SUBJECT_PREFIX}${payload}`
+    baseSubject
+      ? `${baseSubject} ${RJSP_MARKER_SUBJECT_PREFIX}${payload}`
+      : `${RJSP_MARKER_SUBJECT_PREFIX}${payload}`
   );
 
   return pdfDoc.save({ useObjectStreams: options.compress !== false });

@@ -95,6 +95,14 @@ body,
   -webkit-app-region: no-drag;
 }
 
+.pdf-filter-invert {
+  filter: invert(0.92) hue-rotate(180deg);
+}
+
+.pdf-filter-sepia {
+  filter: sepia(0.32) brightness(0.95) contrast(0.96);
+}
+
 @media print {
   .no-print {
     display: none !important;

@@ -18,7 +18,10 @@ export type AnnotationTool =
   | 'rectangle'
   | 'circle'
   | 'arrow'
-  | 'line';
+  | 'line'
+  | 'signature';
+
+export type PageFilterMode = 'none' | 'invert' | 'sepia';
 
 export type AccentColorId = 'coral' | 'cobalt' | 'emerald' | 'amber' | 'slate';
 
@@ -40,6 +43,7 @@ export interface PdfAnnotation {
   height: number; // Normalized 0..1
   points?: PdfPoint[]; // For freehand, line, arrow
   text?: string; // For note, text comment
+  imageDataUrl?: string; // For signature PNG stamp
   author: string;
   createdAt: string;
 }
@@ -124,6 +128,7 @@ export interface RecentFileEntry {
 export interface ReaderSettings {
   theme: ThemeMode;
   accent: AccentColorId;
+  pageFilter: PageFilterMode;
   defaultZoom: ZoomPreset;
   defaultZoomScale: number;
   defaultLayout: ViewMode;
@@ -140,6 +145,7 @@ export interface ReaderSettings {
 export const DEFAULT_SETTINGS: ReaderSettings = {
   theme: 'dark',
   accent: 'coral',
+  pageFilter: 'none',
   defaultZoom: 'fit-width',
   defaultZoomScale: 1.0,
   defaultLayout: 'continuous',
@@ -150,5 +156,5 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   restoreSession: true,
   defaultSaveLocation: 'Documents\\RJSP PDF Reader',
   associatePdfFiles: true,
-  explorerContextMenu: false,
+  explorerContextMenu: true,
 };

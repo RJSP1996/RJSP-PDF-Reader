@@ -143,6 +143,36 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 placeholder="Annotation text..."
               />
             )}
+            {selectedAnn.type === 'signature' && selectedAnn.imageDataUrl && (
+              <div className="mb-2 rounded border border-slate-200 bg-white p-1.5">
+                <img
+                  src={selectedAnn.imageDataUrl}
+                  alt="Signature preview"
+                  className="mx-auto max-h-12 object-contain"
+                />
+              </div>
+            )}
+            {selectedAnn.type !== 'signature' && (
+              <div className="mb-2 flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-[#9ca3af]">
+                <span>Color</span>
+                <div className="flex items-center gap-1">
+                  {['#facc15', '#fb7185', '#38bdf8', '#34d399', '#a78bfa', '#f97316', '#1e293b'].map(
+                    (hex) => (
+                      <button
+                        key={hex}
+                        type="button"
+                        onClick={() => onUpdateAnnotation(selectedAnn.id, { color: hex })}
+                        aria-label={`Set color ${hex}`}
+                        style={{ backgroundColor: hex }}
+                        className={`h-3.5 w-3.5 rounded-full border border-white/30 cursor-pointer ${
+                          selectedAnn.color.toLowerCase() === hex ? 'ring-1 ring-white scale-110' : ''
+                        }`}
+                      />
+                    )
+                  )}
+                </div>
+              </div>
+            )}
             <label className="flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-[#9ca3af]">
               <span>Opacity</span>
               <input

@@ -92,6 +92,7 @@ export async function loadPdfDocument(
     cMapPacked: true,
     standardFontDataUrl: './pdfjs/standard_fonts/',
     iccUrl: './pdfjs/iccs/',
+    wasmUrl: './pdfjs/wasm/',
     useSystemFonts: true,
   });
 

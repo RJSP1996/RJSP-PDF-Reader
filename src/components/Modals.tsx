@@ -16,6 +16,7 @@ import {
 import type {
   AccentColorId,
   OpenDocumentTab,
+  PageFilterMode,
   ReaderSettings,
   ThemeMode,
   ViewMode,
@@ -688,6 +689,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </label>
 
                 <label className="space-y-1.5">
+                  <span className="font-semibold">Page Display Tint</span>
+                  <select
+                    value={settings.pageFilter}
+                    onChange={(e) => onUpdate({ pageFilter: e.target.value as PageFilterMode })}
+                    className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 dark:border-[#39404e] dark:bg-[#17191e]"
+                  >
+                    <option value="none">Standard (Original White)</option>
+                    <option value="invert">Night Mode Invert</option>
+                    <option value="sepia">Warm Sepia Reading Tint</option>
+                  </select>
+                </label>
+
+                <label className="space-y-1.5">
                   <span className="font-semibold">Default Save Location</span>
                   <input
                     type="text"
@@ -705,7 +719,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     { key: 'smoothScrolling', label: 'Smooth scrolling animations' },
                     { key: 'hardwareAcceleration', label: 'GPU hardware-accelerated canvas compositing' },
                     { key: 'rememberLastPage', label: 'Remember last opened page per document' },
-                    { key: 'restoreSession', label: 'Restore workspace preferences on launch' },
+                    { key: 'restoreSession', label: 'Restore previously open PDF tabs on Windows launch' },
                     { key: 'associatePdfFiles', label: 'Associate .pdf files with RJSP PDF Reader (Windows)' },
                     { key: 'explorerContextMenu', label: 'Enable Windows Explorer "Open with RJSP PDF Reader"' },
                   ] as const
@@ -719,6 +733,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         onUpdate({ [item.key]: e.target.checked });
                         if (item.key === 'associatePdfFiles' && isDesktop) {
                           desktopBridge.registerFileAssociation(e.target.checked);
+                        }
+                        if (item.key === 'explorerContextMenu' && isDesktop) {
+                          desktopBridge.registerContextMenu(e.target.checked);
                         }
                       }}
                       className="h-4 w-4 accent-[var(--accent-color)]"
@@ -745,6 +762,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 ['Ctrl + Shift + Tab', 'Previous Document Tab'],
                 ['Home / End', 'First Page / Last Page'],
                 ['Page Up / Page Down', 'Previous / Next Page'],
+                ['Ctrl + Z / Y', 'Undo / Redo annotation'],
+                ['Delete', 'Delete selected annotation'],
+                ['F5', 'Presentation Slideshow'],
                 ['F11 / Esc', 'Enter / Exit Full Screen'],
               ].map(([keys, desc]) => (
                 <div

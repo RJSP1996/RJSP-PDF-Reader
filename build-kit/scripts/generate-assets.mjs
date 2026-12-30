@@ -9,6 +9,8 @@ const PNG_DIR = path.join(ROOT, 'build-kit/icons/png');
 const ICO_DEST = path.join(ROOT, 'build-kit/icons/rjsp-pdf-reader.ico');
 const PUBLIC_FAVICON = path.join(ROOT, 'public/favicon.ico');
 const PUBLIC_ICON_256 = path.join(ROOT, 'public/icon-256.png');
+const VERSION_META = JSON.parse(fs.readFileSync(path.join(ROOT, 'version.json'), 'utf8'));
+const APP_VERSION = VERSION_META.version || '1.1.1';
 
 fs.mkdirSync(PNG_DIR, { recursive: true });
 fs.mkdirSync(path.join(ROOT, 'public/samples'), { recursive: true });
@@ -63,11 +65,51 @@ for (const size of sizes) {
 }
 fs.copyFileSync(path.join(PNG_DIR, 'icon-256.png'), PUBLIC_ICON_256);
 
-// 3. Build a true multi-resolution Windows ICO (PNG-framed entries per Vista+ ICO spec)
+// 3. Build a hybrid multi-resolution Windows ICO (32-bit BGRA BMP DIB for 16..128 + PNG for 256)
+// This guarantees compatibility across NSIS (makensis), rcedit, Windows 7/10/11, taskbar, and shortcuts.
+function pngToBmpDibEntry(size, pngFile) {
+  const rawBgra = execSync(
+    `convert "${pngFile}" -alpha on -background none -depth 8 bgra:-`,
+    { maxBuffer: 16 * 1024 * 1024 }
+  );
+  const xorBytes = size * size * 4;
+  if (rawBgra.length !== xorBytes) {
+    throw new Error(`Unexpected BGRA byte length for ${size}x${size}: got ${rawBgra.length}, expected ${xorBytes}`);
+  }
+  // 1-bit AND mask rows padded to 4-byte boundary
+  const maskRowBytes = Math.ceil(size / 32) * 4;
+  const maskBytes = maskRowBytes * size;
+  const header = Buffer.alloc(40);
+  header.writeUInt32LE(40, 0); // biSize
+  header.writeInt32LE(size, 4); // biWidth
+  header.writeInt32LE(size * 2, 8); // biHeight (doubled for XOR + AND mask)
+  header.writeUInt16LE(1, 12); // biPlanes
+  header.writeUInt16LE(32, 14); // biBitCount
+  header.writeUInt32LE(0, 16); // biCompression = BI_RGB
+  header.writeUInt32LE(xorBytes + maskBytes, 20); // biSizeImage
+
+  // Flip rows vertically (BMP is bottom-up) and build 1-bit transparency mask
+  const xorBuf = Buffer.alloc(xorBytes);
+  const maskBuf = Buffer.alloc(maskBytes);
+  for (let y = 0; y < size; y++) {
+    const srcRow = (size - 1 - y) * size * 4;
+    const dstRow = y * size * 4;
+    rawBgra.copy(xorBuf, dstRow, srcRow, srcRow + size * 4);
+    for (let x = 0; x < size; x++) {
+      const alpha = rawBgra[srcRow + x * 4 + 3];
+      if (alpha === 0) {
+        const byteIdx = y * maskRowBytes + (x >> 3);
+        maskBuf[byteIdx] |= 0x80 >> (x & 7);
+      }
+    }
+  }
+  return Buffer.concat([header, xorBuf, maskBuf]);
+}
+
 function buildMultiResIco(pngPaths, outPath) {
   const entries = pngPaths.map(({ size, file }) => ({
     size,
-    data: fs.readFileSync(file),
+    data: size >= 256 ? fs.readFileSync(file) : pngToBmpDibEntry(size, file),
   }));
   const headerSize = 6 + entries.length * 16;
   const totalSize = headerSize + entries.reduce((sum, e) => sum + e.data.length, 0);
@@ -111,7 +153,7 @@ async function createTechnicalManualPdf() {
   doc.setAuthor('RJSP (Rodney Jan S. Parian)');
   doc.setSubject('Offline Desktop PDF Rendering, Annotation, and Document Management Guide');
   doc.setKeywords(['RJSP', 'PDF Reader', 'Offline', 'Windows', 'Annotations', 'Architecture']);
-  doc.setCreator('RJSP PDF Reader v1.0.0');
+  doc.setCreator(`RJSP PDF Reader v${APP_VERSION}`);
   doc.setProducer('RJSP Local PDF Engine');
 
   const fontBold = await doc.embedFont(StandardFonts.HelveticaBold);
@@ -201,7 +243,7 @@ async function createTechnicalManualPdf() {
         'RJSP PDF Reader is distributed in two standalone Windows formats: a 64-bit Offline Installer (.exe) with Start Menu, Desktop shortcut, and .pdf file association support, and a zero-install Portable Edition that runs directly from any local folder or USB drive.',
         'Every font family, PDF worker, CMap table, and icon asset is bundled inside the application package. No internet connection is ever required or attempted.',
         'Password-protected documents trigger an interactive local decryption prompt, while corrupted or malformed PDFs are caught gracefully with clear recovery diagnostics so a single bad file never crashes other open tabs.',
-        'Project: RJSP PDF Reader v1.0.0 — Designed and Engineered by RJSP (Rodney Jan S. Parian).',
+        `Project: RJSP PDF Reader v${APP_VERSION} — Designed and Engineered by RJSP (Rodney Jan S. Parian).`,
       ],
       table: [
         ['Distribution', 'Storage Mode', 'Admin Rights'],
@@ -321,7 +363,7 @@ async function createTechnicalManualPdf() {
       thickness: 0.5,
       color: rgb(0.85, 0.87, 0.9),
     });
-    page.drawText('RJSP PDF Reader v1.0.0 · Rodney Jan S. Parian', {
+    page.drawText(`RJSP PDF Reader v${APP_VERSION} · Rodney Jan S. Parian`, {
       x: 48,
       y: 36,
       size: 8.5,
@@ -346,7 +388,7 @@ async function createEngineeringReportPdf() {
   doc.setTitle('Quarterly Engineering Benchmark Report');
   doc.setAuthor('RJSP Systems Lab');
   doc.setSubject('PDF Rendering Latency & Memory Benchmark');
-  doc.setCreator('RJSP PDF Reader v1.0.0');
+  doc.setCreator(`RJSP PDF Reader v${APP_VERSION}`);
 
   const fontBold = await doc.embedFont(StandardFonts.HelveticaBold);
   const fontRegular = await doc.embedFont(StandardFonts.Helvetica);

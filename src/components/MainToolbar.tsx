@@ -8,11 +8,12 @@ import {
   ChevronUp,
   Circle,
   Columns2,
+  Contrast,
   FilePlus2,
+  FileSignature,
   FolderOpen,
   Hand,
   Highlighter,
-  Info,
   Layers,
   Maximize,
   Minimize,
@@ -21,7 +22,9 @@ import {
   PanelLeft,
   PanelRight,
   PenTool,
+  Presentation,
   Printer,
+  Redo2,
   RotateCcw,
   RotateCw,
   Save,
@@ -34,12 +37,20 @@ import {
   Trash2,
   Type,
   Underline,
+  Undo2,
+  Volume2,
   Wrench,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type { AnnotationTool, OpenDocumentTab, ViewMode, ZoomPreset } from '../types/pdf';
+import type {
+  AnnotationTool,
+  OpenDocumentTab,
+  PageFilterMode,
+  ViewMode,
+  ZoomPreset,
+} from '../types/pdf';
 import { ZOOM_PRESET_LEVELS } from '../engine/pdfUtils';
 
 interface MainToolbarProps {
@@ -48,7 +59,11 @@ interface MainToolbarProps {
   showRightPanel: boolean;
   showAnnotationBar: boolean;
   showSearchBar: boolean;
+  showReadAloud: boolean;
   isFullScreen: boolean;
+  pageFilter: PageFilterMode;
+  canUndo: boolean;
+  canRedo: boolean;
   activeTool: AnnotationTool;
   annotationColor: string;
   annotationOpacity: number;
@@ -69,11 +84,17 @@ interface MainToolbarProps {
   onSetZoom: (zoom: number, preset: ZoomPreset) => void;
   onChangeViewMode: (mode: ViewMode) => void;
   onRotate: (delta: 90 | -90) => void;
+  onCyclePageFilter: () => void;
   onToggleLeftSidebar: () => void;
   onToggleRightPanel: () => void;
   onToggleAnnotationBar: () => void;
   onToggleSearchBar: () => void;
+  onToggleReadAloud: () => void;
+  onStartPresentation: () => void;
   onToggleFullScreen: () => void;
+  onUndo: () => void;
+  onRedo: () => void;
+  onOpenSignatureModal: () => void;
   onSelectTool: (tool: AnnotationTool) => void;
   onChangeAnnotationColor: (color: string) => void;
   onChangeAnnotationOpacity: (opacity: number) => void;
@@ -100,7 +121,11 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
   showRightPanel,
   showAnnotationBar,
   showSearchBar,
+  showReadAloud,
   isFullScreen,
+  pageFilter,
+  canUndo,
+  canRedo,
   activeTool,
   annotationColor,
   annotationOpacity,
@@ -121,11 +146,17 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
   onSetZoom,
   onChangeViewMode,
   onRotate,
+  onCyclePageFilter,
   onToggleLeftSidebar,
   onToggleRightPanel,
   onToggleAnnotationBar,
   onToggleSearchBar,
+  onToggleReadAloud,
+  onStartPresentation,
   onToggleFullScreen,
+  onUndo,
+  onRedo,
+  onOpenSignatureModal,
   onSelectTool,
   onChangeAnnotationColor,
   onChangeAnnotationOpacity,
@@ -155,18 +186,20 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
   };
 
   const btnBase =
-    'inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium transition-all duration-150 active:scale-[0.96] disabled:opacity-40 disabled:pointer-events-none cursor-pointer whitespace-nowrap shrink-0';
+    'inline-flex h-7 items-center justify-center gap-1 rounded-md px-1.5 text-xs font-medium transition-all duration-150 active:scale-[0.96] disabled:opacity-35 disabled:pointer-events-none cursor-pointer whitespace-nowrap shrink-0';
   const btnGhost = `${btnBase} text-slate-700 hover:bg-slate-200/80 dark:text-[#d1d5db] dark:hover:bg-[#2c313c]`;
   const btnActive = `${btnBase} bg-[var(--accent-soft)] text-[var(--accent-color)] ring-1 ring-[var(--accent-color)]/35`;
 
   const disabledDoc = !activeDoc || Boolean(activeDoc.error) || Boolean(activeDoc.passwordRequired);
+  const filterLabel =
+    pageFilter === 'invert' ? 'Night Invert' : pageFilter === 'sepia' ? 'Sepia Tint' : 'Standard';
 
   return (
     <div className="no-print shrink-0 border-b border-slate-200 bg-slate-50 dark:border-[#2d323d] dark:bg-[#20232b]">
-      {/* Primary Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
+      {/* Primary Toolbar (tight sleek spacing) */}
+      <div className="flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-1">
         {/* Left Group: File Actions & Sidebar Toggle */}
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-0.5">
           <button
             type="button"
             onClick={onToggleLeftSidebar}
@@ -438,17 +471,50 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
             <RotateCw className="h-4 w-4" />
           </button>
 
-          <div className="mx-1 h-4 w-px bg-slate-300 dark:bg-[#323744]" />
+          <div className="mx-0.5 h-4 w-px bg-slate-300 dark:bg-[#323744]" />
+
+          <button
+            type="button"
+            onClick={onCyclePageFilter}
+            disabled={disabledDoc}
+            aria-label={`Page Filter: ${filterLabel}`}
+            title={`Page Display: ${filterLabel} (click to cycle Standard / Night Invert / Sepia)`}
+            className={pageFilter !== 'none' && !disabledDoc ? btnActive : btnGhost}
+          >
+            <Contrast className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleReadAloud}
+            disabled={disabledDoc}
+            aria-label="Read Aloud Offline"
+            title="Read Aloud (Offline Text-to-Speech)"
+            className={showReadAloud && !disabledDoc ? btnActive : btnGhost}
+          >
+            <Volume2 className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onStartPresentation}
+            disabled={disabledDoc}
+            aria-label="Start Presentation Slideshow"
+            title="Presentation Slideshow (F5)"
+            className={btnGhost}
+          >
+            <Presentation className="h-3.5 w-3.5" />
+          </button>
 
           <button
             type="button"
             onClick={onToggleAnnotationBar}
             disabled={disabledDoc}
             aria-label="Toggle Annotation Tools"
-            title="Annotation & Markup Tools"
+            title="Annotation, Markup & Signature Tools"
             className={showAnnotationBar && !disabledDoc ? btnActive : btnGhost}
           >
-            <Highlighter className="h-4 w-4" />
+            <Highlighter className="h-3.5 w-3.5" />
             <span className="hidden lg:inline">Annotate</span>
           </button>
 
@@ -460,7 +526,7 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
             title="Find in Document (Ctrl+F)"
             className={showSearchBar && !disabledDoc ? btnActive : btnGhost}
           >
-            <Search className="h-4 w-4" />
+            <Search className="h-3.5 w-3.5" />
           </button>
 
           <button
@@ -470,7 +536,7 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
             title="Full Screen (F11)"
             className={isFullScreen ? btnActive : btnGhost}
           >
-            {isFullScreen ? <Minimize className="h-4 w-4" /> : <Maximize className="h-4 w-4" />}
+            {isFullScreen ? <Minimize className="h-3.5 w-3.5" /> : <Maximize className="h-3.5 w-3.5" />}
           </button>
 
           <button
@@ -481,7 +547,7 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
             title="Document Properties & Annotations Panel"
             className={showRightPanel && activeDoc ? btnActive : btnGhost}
           >
-            <PanelRight className="h-4 w-4" />
+            <PanelRight className="h-3.5 w-3.5" />
           </button>
         </div>
       </div>
@@ -489,13 +555,36 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
       {/* Secondary Annotation Toolbar */}
       {showAnnotationBar && !disabledDoc && (
         <div
-          className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-100/80 px-3 py-1.5 dark:border-[#2d323d] dark:bg-[#1b1e25]"
+          className="flex flex-wrap items-center justify-between gap-1.5 border-t border-slate-200 bg-slate-100/80 px-2.5 py-1 dark:border-[#2d323d] dark:bg-[#1b1e25]"
           data-testid="annotation-toolbar"
         >
-          <div className="flex flex-wrap items-center gap-1">
+          <div className="flex flex-wrap items-center gap-0.5">
+            <button
+              type="button"
+              onClick={onUndo}
+              disabled={!canUndo}
+              aria-label="Undo Annotation"
+              title="Undo (Ctrl+Z)"
+              className={btnGhost}
+            >
+              <Undo2 className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={onRedo}
+              disabled={!canRedo}
+              aria-label="Redo Annotation"
+              title="Redo (Ctrl+Y)"
+              className={btnGhost}
+            >
+              <Redo2 className="h-3.5 w-3.5" />
+            </button>
+
+            <div className="mx-1 h-4 w-px bg-slate-300 dark:bg-[#323744]" />
+
             {(
               [
-                { id: 'select', label: 'Select Text', icon: MousePointer2 },
+                { id: 'select', label: 'Select / Edit', icon: MousePointer2 },
                 { id: 'hand', label: 'Hand Tool', icon: Hand },
                 { id: 'highlight', label: 'Highlight', icon: Highlighter },
                 { id: 'underline', label: 'Underline', icon: Underline },
@@ -524,9 +613,22 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
                 </button>
               );
             })}
+
+            <div className="mx-1 h-4 w-px bg-slate-300 dark:bg-[#323744]" />
+
+            <button
+              type="button"
+              onClick={onOpenSignatureModal}
+              aria-label="Add Signature"
+              title="Draw, Type, or Upload Signature"
+              className="inline-flex h-7 items-center gap-1 rounded-md bg-[var(--accent-color)]/15 px-2 text-[11px] font-semibold text-[var(--accent-color)] transition-all hover:bg-[var(--accent-color)]/25 active:scale-[0.96] cursor-pointer"
+            >
+              <FileSignature className="h-3.5 w-3.5" />
+              <span>Sign</span>
+            </button>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2">
             {/* Color Swatches */}
             <div className="flex items-center gap-1" role="group" aria-label="Annotation Colors">
               {ANNOTATION_COLORS.map((hex) => (

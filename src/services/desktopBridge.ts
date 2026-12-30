@@ -14,7 +14,7 @@ export interface DesktopBridgeApi {
   closeWindow: () => void;
   setFullScreen: (fullScreen: boolean) => void;
   onWindowStateChange: (cb: (state: DesktopWindowState) => void) => () => void;
-  onOpenExternalFile: (cb: (payload: { fileName: string; filePath: string; bytes: number[] }) => void) => () => void;
+  onOpenExternalFile: (cb: (payload: { fileName: string; filePath: string; bytes: Uint8Array | number[] }) => void) => () => void;
   openPdfDialog: () => Promise<Array<{ fileName: string; filePath: string; bytes: Uint8Array }> | null>;
   savePdfDialog: (
     defaultFileName: string,
@@ -23,6 +23,19 @@ export interface DesktopBridgeApi {
   ) => Promise<{ saved: boolean; filePath?: string; fileName?: string }>;
   printCurrentView: () => Promise<void>;
   registerFileAssociation: (associate: boolean) => Promise<boolean>;
+  registerContextMenu: (enabled: boolean) => Promise<boolean>;
+  loadSessionTabs: () => Promise<RestoredSessionPayload | null>;
+  saveSessionTabs: (tabs: Array<{ filePath?: string; currentPage: number }>, activeFilePath?: string | null) => Promise<void>;
+}
+
+export interface RestoredSessionPayload {
+  tabs: Array<{
+    filePath: string;
+    fileName: string;
+    currentPage: number;
+    bytes: Uint8Array | number[];
+  }>;
+  activeFilePath: string | null;
 }
 
 declare global {
@@ -36,17 +49,23 @@ declare global {
       closeWindow: () => void;
       setFullScreen: (flag: boolean) => void;
       onWindowStateChange: (cb: (s: DesktopWindowState) => void) => () => void;
-      onOpenFile: (cb: (payload: { fileName: string; filePath: string; bytes: number[] }) => void) => () => void;
-      openPdfDialog: () => Promise<Array<{ fileName: string; filePath: string; bytes: number[] }> | null>;
+      onOpenFile: (cb: (payload: { fileName: string; filePath: string; bytes: Uint8Array | number[] }) => void) => () => void;
+      openPdfDialog: () => Promise<Array<{ fileName: string; filePath: string; bytes: Uint8Array | number[] }> | null>;
       savePdfFile: (payload: {
         fileName: string;
         filePath?: string;
-        bytes: number[];
+        bytes: Uint8Array | number[];
       }) => Promise<{ saved: boolean; filePath?: string; fileName?: string }>;
       printWindow: () => Promise<void>;
       loadSettings: () => Promise<Partial<ReaderSettings> | null>;
       saveSettings: (settings: ReaderSettings) => Promise<void>;
       setFileAssociation: (enabled: boolean) => Promise<boolean>;
+      setContextMenu?: (enabled: boolean) => Promise<boolean>;
+      loadSessionTabs?: () => Promise<RestoredSessionPayload | null>;
+      saveSessionTabs?: (session: {
+        tabs: Array<{ filePath: string; currentPage: number }>;
+        activeFilePath: string | null;
+      }) => Promise<void>;
     };
   }
 }
@@ -146,7 +165,7 @@ export const desktopBridge: DesktopBridgeApi = {
     return isDesktopRuntime();
   },
   get appVersion() {
-    return (typeof window !== 'undefined' && window.rjspDesktop?.appVersion) || '1.0.0';
+    return (typeof window !== 'undefined' && window.rjspDesktop?.appVersion) || '1.1.1';
   },
   get platform() {
     return (typeof window !== 'undefined' && window.rjspDesktop?.platform) || 'web-preview';
@@ -190,7 +209,7 @@ export const desktopBridge: DesktopBridgeApi = {
       return res.map((item) => ({
         fileName: item.fileName,
         filePath: item.filePath,
-        bytes: new Uint8Array(item.bytes),
+        bytes: item.bytes instanceof Uint8Array ? item.bytes : new Uint8Array(item.bytes),
       }));
     }
     return null;
@@ -200,10 +219,11 @@ export const desktopBridge: DesktopBridgeApi = {
       return window.rjspDesktop.savePdfFile({
         fileName: defaultFileName,
         filePath: existingPath,
-        bytes: Array.from(bytes),
+        bytes,
       });
     }
-    const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' });
+    const exactCopy = new Uint8Array(bytes);
+    const blob = new Blob([exactCopy], { type: 'application/pdf' });
     triggerBrowserDownload(blob, defaultFileName);
     return { saved: true, fileName: defaultFileName };
   },
@@ -219,5 +239,25 @@ export const desktopBridge: DesktopBridgeApi = {
       return window.rjspDesktop.setFileAssociation(associate);
     }
     return true;
+  },
+  async registerContextMenu(enabled: boolean) {
+    if (isDesktopRuntime() && window.rjspDesktop?.setContextMenu) {
+      return window.rjspDesktop.setContextMenu(enabled);
+    }
+    return true;
+  },
+  async loadSessionTabs() {
+    if (isDesktopRuntime() && window.rjspDesktop?.loadSessionTabs) {
+      return window.rjspDesktop.loadSessionTabs();
+    }
+    return null;
+  },
+  async saveSessionTabs(tabs, activeFilePath = null) {
+    if (isDesktopRuntime() && window.rjspDesktop?.saveSessionTabs) {
+      const nativeTabs = tabs
+        .filter((t): t is { filePath: string; currentPage: number } => Boolean(t.filePath))
+        .map((t) => ({ filePath: t.filePath, currentPage: t.currentPage }));
+      await window.rjspDesktop.saveSessionTabs({ tabs: nativeTabs, activeFilePath });
+    }
   },
 };

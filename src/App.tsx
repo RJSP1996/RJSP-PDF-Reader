@@ -6,6 +6,7 @@ import {
   type AccentColorId,
   type AnnotationTool,
   type OpenDocumentTab,
+  type PageFilterMode,
   type PdfAnnotation,
   type ReaderSettings,
   type RecentFileEntry,
@@ -22,6 +23,13 @@ import {
   searchPagesText,
   stepZoom,
 } from './engine/pdfUtils';
+import {
+  createEmptyHistory,
+  pushHistorySnapshot,
+  redoHistory,
+  undoHistory,
+  type AnnotationHistoryState,
+} from './engine/annotationHistory';
 import {
   PdfPasswordRequiredError,
   exportPageAsImage,
@@ -46,6 +54,9 @@ import { LeftSidebar } from './components/LeftSidebar';
 import { PdfPageView } from './components/PdfPageView';
 import { RightInspector } from './components/RightInspector';
 import { WelcomeView } from './components/WelcomeView';
+import { SignatureModal } from './components/SignatureModal';
+import { PresentationView } from './components/PresentationView';
+import { ReadAloudBar } from './components/ReadAloudBar';
 import {
   ConfirmCloseModal,
   PageToolsModal,
@@ -78,6 +89,10 @@ export default function App() {
   const searchTextMapRef = useRef<Map<string, Array<{ pageNumber: number; text: string }>>>(
     new Map()
   );
+  const historyMapRef = useRef<Map<string, AnnotationHistoryState>>(new Map());
+  const [, setHistoryTick] = useState(0);
+  const bumpHistory = useCallback(() => setHistoryTick((n) => n + 1), []);
+  const sessionRestoredRef = useRef(false);
 
   // Workspace UI panels
   const [showLeftSidebar, setShowLeftSidebar] = useState(true);
@@ -85,6 +100,8 @@ export default function App() {
   const [showRightPanel, setShowRightPanel] = useState(false);
   const [showAnnotationBar, setShowAnnotationBar] = useState(false);
   const [showSearchBar, setShowSearchBar] = useState(false);
+  const [showReadAloud, setShowReadAloud] = useState(false);
+  const [isPresenting, setIsPresenting] = useState(false);
   const [isFullScreen, setIsFullScreen] = useState(false);
   const [windowState, setWindowState] = useState<DesktopWindowState>({
     isMaximized: false,
@@ -106,6 +123,7 @@ export default function App() {
 
   // Modals & transient states
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [showSignatureModal, setShowSignatureModal] = useState(false);
   const [pageToolsInitialTab, setPageToolsInitialTab] = useState<
     'organize' | 'merge' | 'split' | 'create' | null
   >(null);
@@ -398,10 +416,44 @@ export default function App() {
     }
   }, [handleOpenSample]);
 
+  // Restore previously open native PDF tabs on Windows desktop launch
+  useEffect(() => {
+    if (!desktopBridge.isDesktop || sessionRestoredRef.current) return;
+    if (!settings.restoreSession) {
+      sessionRestoredRef.current = true;
+      return;
+    }
+    let cancelled = false;
+    desktopBridge.loadSessionTabs().then(async (session) => {
+      if (cancelled) return;
+      if (session && session.tabs.length > 0) {
+        for (const item of session.tabs) {
+          const bytes = item.bytes instanceof Uint8Array ? item.bytes : new Uint8Array(item.bytes);
+          await openPdfFromBytes(bytes, item.fileName, { filePath: item.filePath });
+        }
+      }
+      sessionRestoredRef.current = true;
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [settings.restoreSession, openPdfFromBytes]);
+
+  // Persist open native PDF tabs for next Windows launch
+  useEffect(() => {
+    if (!desktopBridge.isDesktop || !sessionRestoredRef.current) return;
+    const activePath = tabs.find((t) => t.id === activeTabId)?.filePath ?? null;
+    desktopBridge.saveSessionTabs(
+      tabs.map((t) => ({ filePath: t.filePath, currentPage: t.currentPage })),
+      activePath
+    );
+  }, [tabs, activeTabId]);
+
   // Listen for native Windows "Open With" external file launch events
   useEffect(() => {
     return desktopBridge.onOpenExternalFile((payload) => {
-      openPdfFromBytes(new Uint8Array(payload.bytes), payload.fileName, {
+      const bytes = payload.bytes instanceof Uint8Array ? payload.bytes : new Uint8Array(payload.bytes);
+      openPdfFromBytes(bytes, payload.fileName, {
         filePath: payload.filePath,
       });
     });
@@ -510,6 +562,7 @@ export default function App() {
       proxyMapRef.current.get(tabId)?.cleanup?.();
       proxyMapRef.current.delete(tabId);
       searchTextMapRef.current.delete(tabId);
+      historyMapRef.current.delete(tabId);
       setTabs((prev) => {
         const remaining = prev.filter((t) => t.id !== tabId);
         if (activeTabId === tabId) {
@@ -604,15 +657,150 @@ export default function App() {
     [activeDoc, setZoomForActive]
   );
 
+  // Annotation CRUD + Undo/Redo History helpers
+  const commitAddAnnotation = useCallback(
+    (ann: PdfAnnotation) => {
+      if (!activeDoc) return;
+      const curHistory = historyMapRef.current.get(activeDoc.id) ?? createEmptyHistory();
+      historyMapRef.current.set(activeDoc.id, pushHistorySnapshot(curHistory, activeDoc.annotations));
+      bumpHistory();
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.id === activeDoc.id ? { ...t, dirty: true, annotations: [...t.annotations, ann] } : t
+        )
+      );
+    },
+    [activeDoc, bumpHistory]
+  );
+
+  const commitUpdateAnnotation = useCallback(
+    (annId: string, patch: Partial<PdfAnnotation>, recordHistory = false) => {
+      if (!activeDoc) return;
+      if (recordHistory) {
+        const curHistory = historyMapRef.current.get(activeDoc.id) ?? createEmptyHistory();
+        historyMapRef.current.set(
+          activeDoc.id,
+          pushHistorySnapshot(curHistory, activeDoc.annotations)
+        );
+        bumpHistory();
+      }
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.id === activeDoc.id
+            ? {
+                ...t,
+                dirty: true,
+                annotations: t.annotations.map((a) => (a.id === annId ? { ...a, ...patch } : a)),
+              }
+            : t
+        )
+      );
+    },
+    [activeDoc, bumpHistory]
+  );
+
+  const commitDeleteAnnotation = useCallback(
+    (annId: string) => {
+      if (!activeDoc) return;
+      const curHistory = historyMapRef.current.get(activeDoc.id) ?? createEmptyHistory();
+      historyMapRef.current.set(activeDoc.id, pushHistorySnapshot(curHistory, activeDoc.annotations));
+      bumpHistory();
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.id === activeDoc.id
+            ? {
+                ...t,
+                dirty: true,
+                annotations: t.annotations.filter((a) => a.id !== annId),
+              }
+            : t
+        )
+      );
+      if (selectedAnnotationId === annId) setSelectedAnnotationId(null);
+    },
+    [activeDoc, selectedAnnotationId, bumpHistory]
+  );
+
+  const handleUndo = useCallback(() => {
+    if (!activeDoc) return;
+    const curHistory = historyMapRef.current.get(activeDoc.id) ?? createEmptyHistory();
+    const res = undoHistory(curHistory, activeDoc.annotations);
+    if (!res) return;
+    historyMapRef.current.set(activeDoc.id, res.history);
+    bumpHistory();
+    setTabs((prev) =>
+      prev.map((t) =>
+        t.id === activeDoc.id ? { ...t, dirty: true, annotations: res.annotations } : t
+      )
+    );
+    if (selectedAnnotationId && !res.annotations.some((a) => a.id === selectedAnnotationId)) {
+      setSelectedAnnotationId(null);
+    }
+    showNotice('Undid annotation change');
+  }, [activeDoc, selectedAnnotationId, bumpHistory, showNotice]);
+
+  const handleRedo = useCallback(() => {
+    if (!activeDoc) return;
+    const curHistory = historyMapRef.current.get(activeDoc.id) ?? createEmptyHistory();
+    const res = redoHistory(curHistory, activeDoc.annotations);
+    if (!res) return;
+    historyMapRef.current.set(activeDoc.id, res.history);
+    bumpHistory();
+    setTabs((prev) =>
+      prev.map((t) =>
+        t.id === activeDoc.id ? { ...t, dirty: true, annotations: res.annotations } : t
+      )
+    );
+    if (selectedAnnotationId && !res.annotations.some((a) => a.id === selectedAnnotationId)) {
+      setSelectedAnnotationId(null);
+    }
+    showNotice('Redid annotation change');
+  }, [activeDoc, selectedAnnotationId, bumpHistory, showNotice]);
+
+  const handleInsertSignature = useCallback(
+    (dataUrl: string) => {
+      if (!activeDoc) return;
+      const id = `sig-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const ann: PdfAnnotation = {
+        id,
+        pageNumber: activeDoc.currentPage,
+        type: 'signature',
+        color: '#111827',
+        opacity: 1,
+        strokeWidth: 2,
+        x: 0.34,
+        y: 0.72,
+        width: 0.32,
+        height: 0.09,
+        imageDataUrl: dataUrl,
+        author: 'RJSP User',
+        createdAt: new Date().toISOString(),
+      };
+      commitAddAnnotation(ann);
+      setActiveTool('select');
+      setShowAnnotationBar(true);
+      setSelectedAnnotationId(id);
+      showNotice('Signature placed — drag or resize corner handle to adjust');
+    },
+    [activeDoc, commitAddAnnotation, showNotice]
+  );
+
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isPresenting) return;
       const target = e.target as HTMLElement | null;
       const isTyping =
         target &&
         (target.tagName === 'INPUT' ||
           target.tagName === 'TEXTAREA' ||
           target.isContentEditable);
+
+      if (e.key === 'F5' && activeDoc && !activeDoc.error) {
+        e.preventDefault();
+        setIsPresenting(true);
+        return;
+      }
 
       if (e.key === 'F11') {
         e.preventDefault();
@@ -633,6 +821,13 @@ export default function App() {
         if (k === 'o') {
           e.preventDefault();
           handleTriggerOpenFile();
+        } else if (k === 'z' && !isTyping && activeDoc) {
+          e.preventDefault();
+          if (e.shiftKey) handleRedo();
+          else handleUndo();
+        } else if (k === 'y' && !isTyping && activeDoc) {
+          e.preventDefault();
+          handleRedo();
         } else if (k === 's' && e.shiftKey && activeDoc) {
           e.preventDefault();
           saveDocument(activeDoc, true);
@@ -672,7 +867,10 @@ export default function App() {
       }
 
       if (!isTyping && activeDoc && !activeDoc.error) {
-        if (e.key === 'Home') {
+        if ((e.key === 'Delete' || e.key === 'Backspace') && selectedAnnotationId) {
+          e.preventDefault();
+          commitDeleteAnnotation(selectedAnnotationId);
+        } else if (e.key === 'Home') {
           e.preventDefault();
           goToPage(1);
         } else if (e.key === 'End') {
@@ -695,7 +893,12 @@ export default function App() {
     activeTabId,
     tabs,
     isFullScreen,
+    isPresenting,
+    selectedAnnotationId,
     handleTriggerOpenFile,
+    handleUndo,
+    handleRedo,
+    commitDeleteAnnotation,
     saveDocument,
     stepZoomActive,
     setZoomForActive,
@@ -777,7 +980,28 @@ export default function App() {
     });
   };
 
+  const cyclePageFilter = () => {
+    const order: PageFilterMode[] = ['none', 'invert', 'sepia'];
+    const next = order[(order.indexOf(settings.pageFilter) + 1) % order.length];
+    updateSettings({ pageFilter: next });
+    showNotice(
+      next === 'invert'
+        ? 'Night Mode Invert enabled'
+        : next === 'sepia'
+        ? 'Sepia Reading Tint enabled'
+        : 'Standard page colors restored'
+    );
+  };
+
   const activeProxy = activeDoc ? proxyMapRef.current.get(activeDoc.id) ?? null : null;
+  const activeHistory = activeDoc
+    ? historyMapRef.current.get(activeDoc.id) ?? createEmptyHistory()
+    : createEmptyHistory();
+  const activePageText = activeDoc
+    ? searchTextMapRef.current
+        .get(activeDoc.id)
+        ?.find((p) => p.pageNumber === activeDoc.currentPage)?.text ?? ''
+    : '';
 
   const pageRows = useMemo(() => {
     if (!activeDoc || activeDoc.pageCount === 0) return [];
@@ -898,7 +1122,11 @@ export default function App() {
         showRightPanel={showRightPanel}
         showAnnotationBar={showAnnotationBar}
         showSearchBar={showSearchBar}
+        showReadAloud={showReadAloud}
         isFullScreen={isFullScreen}
+        pageFilter={settings.pageFilter}
+        canUndo={activeHistory.past.length > 0}
+        canRedo={activeHistory.future.length > 0}
         activeTool={activeTool}
         annotationColor={annotationColor}
         annotationOpacity={annotationOpacity}
@@ -940,38 +1168,42 @@ export default function App() {
             )
           );
         }}
+        onCyclePageFilter={cyclePageFilter}
         onToggleLeftSidebar={() => setShowLeftSidebar((s) => !s)}
         onToggleRightPanel={() => setShowRightPanel((s) => !s)}
         onToggleAnnotationBar={() => setShowAnnotationBar((s) => !s)}
         onToggleSearchBar={() => setShowSearchBar((s) => !s)}
+        onToggleReadAloud={() => setShowReadAloud((s) => !s)}
+        onStartPresentation={() => activeDoc && !activeDoc.error && setIsPresenting(true)}
         onToggleFullScreen={() => {
           const next = !isFullScreen;
           setIsFullScreen(next);
           desktopBridge.setFullScreen(next);
         }}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        onOpenSignatureModal={() => setShowSignatureModal(true)}
         onSelectTool={setActiveTool}
         onChangeAnnotationColor={setAnnotationColor}
         onChangeAnnotationOpacity={setAnnotationOpacity}
         onChangeAnnotationStroke={setAnnotationStroke}
-        onDeleteSelectedAnnotation={() => {
-          if (!activeDoc || !selectedAnnotationId) return;
-          setTabs((prev) =>
-            prev.map((t) =>
-              t.id === activeDoc.id
-                ? {
-                    ...t,
-                    dirty: true,
-                    annotations: t.annotations.filter((a) => a.id !== selectedAnnotationId),
-                  }
-                : t
-            )
-          );
-          setSelectedAnnotationId(null);
-        }}
+        onDeleteSelectedAnnotation={() =>
+          selectedAnnotationId && commitDeleteAnnotation(selectedAnnotationId)
+        }
         onSearchQueryChange={setSearchQuery}
         onToggleCaseSensitive={() => setSearchCaseSensitive((s) => !s)}
         onSearchNavigate={navigateSearch}
       />
+
+      {showReadAloud && activeDoc && !activeDoc.error && (
+        <ReadAloudBar
+          pageNumber={activeDoc.currentPage}
+          pageCount={activeDoc.pageCount}
+          pageText={activePageText}
+          onAdvancePage={goToPage}
+          onClose={() => setShowReadAloud(false)}
+        />
+      )}
 
       {/* Main Split Workspace */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -1099,6 +1331,7 @@ export default function App() {
                           baseHeight={dim.height}
                           zoom={activeDoc.zoom}
                           rotation={activeDoc.pageRotations[pageNum] ?? 0}
+                          pageFilter={settings.pageFilter}
                           isWithinWindow={
                             activeDoc.viewMode === 'single'
                               ? pageNum === activeDoc.currentPage
@@ -1116,44 +1349,9 @@ export default function App() {
                           searchCaseSensitive={searchCaseSensitive}
                           isSearchFocusPage={focusedSearchPage === pageNum}
                           onSelectAnnotation={setSelectedAnnotationId}
-                          onAddAnnotation={(ann) => {
-                            setTabs((prev) =>
-                              prev.map((t) =>
-                                t.id === activeDoc.id
-                                  ? { ...t, dirty: true, annotations: [...t.annotations, ann] }
-                                  : t
-                              )
-                            );
-                          }}
-                          onUpdateAnnotation={(annId, patch) => {
-                            setTabs((prev) =>
-                              prev.map((t) =>
-                                t.id === activeDoc.id
-                                  ? {
-                                      ...t,
-                                      dirty: true,
-                                      annotations: t.annotations.map((a) =>
-                                        a.id === annId ? { ...a, ...patch } : a
-                                      ),
-                                    }
-                                  : t
-                              )
-                            );
-                          }}
-                          onDeleteAnnotation={(annId) => {
-                            setTabs((prev) =>
-                              prev.map((t) =>
-                                t.id === activeDoc.id
-                                  ? {
-                                      ...t,
-                                      dirty: true,
-                                      annotations: t.annotations.filter((a) => a.id !== annId),
-                                    }
-                                  : t
-                              )
-                            );
-                            if (selectedAnnotationId === annId) setSelectedAnnotationId(null);
-                          }}
+                          onAddAnnotation={commitAddAnnotation}
+                          onUpdateAnnotation={commitUpdateAnnotation}
+                          onDeleteAnnotation={commitDeleteAnnotation}
                         />
                       );
                     })}
@@ -1172,35 +1370,8 @@ export default function App() {
               setSelectedAnnotationId(ann.id);
               goToPage(ann.pageNumber);
             }}
-            onUpdateAnnotation={(annId, patch) => {
-              setTabs((prev) =>
-                prev.map((t) =>
-                  t.id === activeDoc.id
-                    ? {
-                        ...t,
-                        dirty: true,
-                        annotations: t.annotations.map((a) =>
-                          a.id === annId ? { ...a, ...patch } : a
-                        ),
-                      }
-                    : t
-                )
-              );
-            }}
-            onDeleteAnnotation={(annId) => {
-              setTabs((prev) =>
-                prev.map((t) =>
-                  t.id === activeDoc.id
-                    ? {
-                        ...t,
-                        dirty: true,
-                        annotations: t.annotations.filter((a) => a.id !== annId),
-                      }
-                    : t
-                )
-              );
-              if (selectedAnnotationId === annId) setSelectedAnnotationId(null);
-            }}
+            onUpdateAnnotation={(annId, patch) => commitUpdateAnnotation(annId, patch, true)}
+            onDeleteAnnotation={commitDeleteAnnotation}
             onExportPageImage={async (format) => {
               if (!activeProxy) return;
               try {
@@ -1329,6 +1500,27 @@ export default function App() {
             setConfirmCloseTabId(null);
           }}
           onCancel={() => setConfirmCloseTabId(null)}
+        />
+      )}
+
+      {showSignatureModal && (
+        <SignatureModal
+          onInsert={handleInsertSignature}
+          onClose={() => setShowSignatureModal(false)}
+        />
+      )}
+
+      {isPresenting && activeDoc && activeProxy && (
+        <PresentationView
+          proxy={activeProxy}
+          fileName={activeDoc.fileName}
+          currentPage={activeDoc.currentPage}
+          pageCount={activeDoc.pageCount}
+          pageRotation={activeDoc.pageRotations[activeDoc.currentPage] ?? 0}
+          pageFilter={settings.pageFilter}
+          onChangePage={goToPage}
+          onCyclePageFilter={cyclePageFilter}
+          onExit={() => setIsPresenting(false)}
         />
       )}
     </div>

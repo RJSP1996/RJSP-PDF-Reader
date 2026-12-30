@@ -8,16 +8,28 @@ const versionMeta = JSON.parse(
 );
 
 const isPortable = Boolean(process.env.PORTABLE_EXECUTABLE_DIR);
-const dataRoot = isPortable
+let dataRoot = isPortable
   ? path.join(process.env.PORTABLE_EXECUTABLE_DIR, 'RJSP-PDF-Reader-Data')
   : app.getPath('userData');
 
-if (!fs.existsSync(dataRoot)) {
-  fs.mkdirSync(dataRoot, { recursive: true });
+try {
+  if (!fs.existsSync(dataRoot)) {
+    fs.mkdirSync(dataRoot, { recursive: true });
+  }
+} catch {
+  dataRoot = app.getPath('userData');
+  try {
+    if (!fs.existsSync(dataRoot)) {
+      fs.mkdirSync(dataRoot, { recursive: true });
+    }
+  } catch {
+    // Ignore if OS blocks write
+  }
 }
 
 const WINDOW_STATE_FILE = path.join(dataRoot, 'window-state.json');
 const SETTINGS_FILE = path.join(dataRoot, 'settings.json');
+const SESSION_FILE = path.join(dataRoot, 'session-tabs.json');
 
 let mainWindow = null;
 let pendingLaunchFiles = [];
@@ -82,7 +94,7 @@ function sendFilesToRenderer(files) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   for (const filePath of files) {
     try {
-      const bytes = Array.from(fs.readFileSync(filePath));
+      const bytes = fs.readFileSync(filePath);
       mainWindow.webContents.send('rjsp:open-file', {
         fileName: path.basename(filePath),
         filePath,
@@ -94,9 +106,20 @@ function sendFilesToRenderer(files) {
   }
 }
 
+function resolveIconPath() {
+  const candidates = [];
+  if (app.isPackaged) {
+    candidates.push(
+      path.join(process.resourcesPath, 'app.asar.unpacked/build-kit/icons/rjsp-pdf-reader.ico')
+    );
+  }
+  candidates.push(path.join(__dirname, '../build-kit/icons/rjsp-pdf-reader.ico'));
+  return candidates.find((p) => fs.existsSync(p));
+}
+
 function createMainWindow() {
   const initialBounds = loadWindowBounds();
-  const iconPath = path.join(__dirname, '../build-kit/icons/rjsp-pdf-reader.ico');
+  const iconPath = resolveIconPath();
 
   mainWindow = new BrowserWindow({
     x: initialBounds.x,
@@ -107,7 +130,7 @@ function createMainWindow() {
     minHeight: 580,
     frame: false,
     backgroundColor: '#181a1f',
-    icon: fs.existsSync(iconPath) ? iconPath : undefined,
+    icon: iconPath,
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -115,6 +138,7 @@ function createMainWindow() {
       nodeIntegration: false,
       sandbox: true,
       spellcheck: false,
+      additionalArguments: [`--rjsp-version=${versionMeta.version}`],
     },
   });
 
@@ -170,6 +194,9 @@ if (!gotSingleLock) {
   });
 
   app.whenReady().then(() => {
+    if (process.platform === 'win32') {
+      app.setAppUserModelId(versionMeta.appId || 'com.rjsp.pdfreader');
+    }
     createMainWindow();
   });
 
@@ -199,12 +226,13 @@ ipcMain.handle('rjsp:open-pdf-dialog', async () => {
   return res.filePaths.map((fp) => ({
     fileName: path.basename(fp),
     filePath: fp,
-    bytes: Array.from(fs.readFileSync(fp)),
+    bytes: fs.readFileSync(fp),
   }));
 });
 
 // Native Save / Save As Dialog
 ipcMain.handle('rjsp:save-pdf-file', async (_e, payload) => {
+  if (!payload || !payload.bytes) return { saved: false };
   let targetPath = payload.filePath;
   if (!targetPath) {
     const res = await dialog.showSaveDialog(mainWindow, {
@@ -215,7 +243,10 @@ ipcMain.handle('rjsp:save-pdf-file', async (_e, payload) => {
     if (res.canceled || !res.filePath) return { saved: false };
     targetPath = res.filePath;
   }
-  fs.writeFileSync(targetPath, Buffer.from(payload.bytes));
+  const buffer = ArrayBuffer.isView(payload.bytes)
+    ? Buffer.from(payload.bytes.buffer, payload.bytes.byteOffset, payload.bytes.byteLength)
+    : Buffer.from(payload.bytes);
+  fs.writeFileSync(targetPath, buffer);
   return {
     saved: true,
     filePath: targetPath,
@@ -277,6 +308,85 @@ ipcMain.handle('rjsp:set-file-association', async (_e, enabled) => {
         '/f',
       ],
       ['add', 'HKCU\\Software\\Classes\\.pdf\\OpenWithProgids', '/v', 'RJSP.PDFReader', '/t', 'REG_SZ', '/d', '', '/f'],
+    ];
+    let idx = 0;
+    const runNext = () => {
+      if (idx >= cmds.length) return resolve(true);
+      execFile('reg.exe', cmds[idx++], () => runNext());
+    };
+    runNext();
+  });
+});
+
+// Restore previously open PDF tabs on Windows launch
+ipcMain.handle('rjsp:save-session-tabs', async (_e, session) => {
+  try {
+    const safeTabs = Array.isArray(session?.tabs)
+      ? session.tabs
+          .filter((t) => typeof t?.filePath === 'string' && t.filePath.length > 0 && fs.existsSync(t.filePath))
+          .slice(0, 16)
+          .map((t) => ({
+            filePath: t.filePath,
+            fileName: path.basename(t.filePath),
+            currentPage: Number.isFinite(t.currentPage) ? t.currentPage : 1,
+          }))
+      : [];
+    fs.writeFileSync(
+      SESSION_FILE,
+      JSON.stringify(
+        {
+          tabs: safeTabs,
+          activeFilePath: typeof session?.activeFilePath === 'string' ? session.activeFilePath : null,
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+  } catch {
+    // Ignore
+  }
+});
+
+ipcMain.handle('rjsp:load-session-tabs', async () => {
+  try {
+    if (!fs.existsSync(SESSION_FILE)) return null;
+    const raw = JSON.parse(fs.readFileSync(SESSION_FILE, 'utf8'));
+    if (!raw || !Array.isArray(raw.tabs)) return null;
+    const loaded = [];
+    for (const item of raw.tabs) {
+      if (typeof item?.filePath === 'string' && fs.existsSync(item.filePath)) {
+        loaded.push({
+          filePath: item.filePath,
+          fileName: path.basename(item.filePath),
+          currentPage: Number.isFinite(item.currentPage) ? item.currentPage : 1,
+          bytes: fs.readFileSync(item.filePath),
+        });
+      }
+    }
+    return {
+      tabs: loaded,
+      activeFilePath: typeof raw.activeFilePath === 'string' ? raw.activeFilePath : null,
+    };
+  } catch {
+    return null;
+  }
+});
+
+// Per-user Windows Explorer right-click menu ("Open with RJSP PDF Reader")
+ipcMain.handle('rjsp:set-context-menu', async (_e, enabled) => {
+  if (process.platform !== 'win32') return true;
+  const exePath = process.execPath;
+  const key = 'HKCU\\Software\\Classes\\SystemFileAssociations\\.pdf\\shell\\RJSPPDFReader';
+  return new Promise((resolve) => {
+    if (!enabled) {
+      execFile('reg.exe', ['delete', key, '/f'], () => resolve(true));
+      return;
+    }
+    const cmds = [
+      ['add', key, '/ve', '/d', 'Open with RJSP PDF Reader', '/f'],
+      ['add', key, '/v', 'Icon', '/t', 'REG_SZ', '/d', `"${exePath}",0`, '/f'],
+      ['add', `${key}\\command`, '/ve', '/d', `"${exePath}" "%1"`, '/f'],
     ];
     let idx = 0;
     const runNext = () => {
