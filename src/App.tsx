@@ -83,19 +83,34 @@ import {
   exportPageAsImage,
   extractRemainingSearchText,
   loadPdfDocument,
+  renderPageThumbnailDataUrl,
 } from './engine/pdfDocumentService';
 import { extractEmbeddedRjspState, savePdfWithEdits } from './engine/pdfEditorService';
 import {
+  clearRecentFileEntries,
   desktopBridge,
   getLastPageForDoc,
   loadPersistedSettings,
   loadRecentFiles,
   recordRecentFile,
+  removeRecentFileEntry,
   saveLastPageForDoc,
   savePersistedSettings,
   triggerBrowserDownload,
   type DesktopWindowState,
 } from './services/desktopBridge';
+import {
+  MB,
+  clearRecentFilesCache,
+  getCachedRecentPdfBytes,
+  getRecentCacheStats,
+  listCachedRecentMeta,
+  makeRecentDocKey,
+  putCachedRecentPdf,
+  removeCachedRecentFile,
+  updateCachedRecentLastPage,
+  type RecentCacheStats,
+} from './services/recentFilesCache';
 import {
   collectFontBytesForAnnotations,
   detectInstalledFonts,
@@ -143,6 +158,7 @@ const ACCENT_PALETTES: Record<AccentColorId, { main: string; hover: string; soft
 export default function App() {
   const [settings, setSettings] = useState<ReaderSettings>(DEFAULT_SETTINGS);
   const [recentFiles, setRecentFiles] = useState<RecentFileEntry[]>(() => loadRecentFiles());
+  const [recentCacheStats, setRecentCacheStats] = useState<RecentCacheStats | null>(null);
   const [tabs, setTabs] = useState<OpenDocumentTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
 
@@ -482,19 +498,37 @@ export default function App() {
         setActiveTabId(id);
         setPasswordPrompt(null);
 
-        const updatedRecents = recordRecentFile(
-          {
-            id,
-            fileName,
-            filePath: options?.filePath,
-            pageCount: loaded.pageCount,
-            lastPage: startPage,
-            fileSize: bytes.byteLength,
-            lastOpenedAt: new Date().toISOString(),
-          },
-          settings.maxRecentFiles
-        );
+        const cacheKey = makeRecentDocKey(fileName, options?.filePath);
+        const recentEntry: RecentFileEntry = {
+          id,
+          cacheKey,
+          fileName,
+          filePath: options?.filePath,
+          pageCount: loaded.pageCount,
+          lastPage: startPage,
+          fileSize: bytes.byteLength,
+          lastOpenedAt: new Date().toISOString(),
+        };
+        const updatedRecents = recordRecentFile(recentEntry, settings.maxRecentFiles);
         setRecentFiles(updatedRecents);
+
+        // Cache first-page thumbnail + PDF bytes offline in IndexedDB within quota
+        void (async () => {
+          const thumbnailDataUrl = await renderPageThumbnailDataUrl(loaded.proxy, 1, 220, 0.72);
+          const result = await putCachedRecentPdf(recentEntry, bytes, thumbnailDataUrl, {
+            quotaMb: settings.recentCacheQuotaMb,
+            maxEntries: settings.maxRecentFiles,
+          });
+          if (result.items.length > 0) {
+            setRecentFiles(result.items);
+          }
+          setRecentCacheStats(result.stats);
+          if (result.skipReason === 'too_large') {
+            showNotice(`${fileName} exceeds the offline cache single-file limit; thumbnail saved only.`);
+          } else if (result.skipReason === 'quota_exceeded') {
+            showNotice(`Offline cache quota reached — ${fileName} was added as a reference only.`);
+          }
+        })();
       } catch (err: any) {
         if (err instanceof PdfPasswordRequiredError) {
           setPasswordPrompt({
@@ -547,8 +581,39 @@ export default function App() {
         setActiveTabId(id);
       }
     },
-    [settings]
+    [settings, showNotice]
   );
+
+  // Hydrate offline IndexedDB recent file cache & thumbnails on startup and quota changes
+  const refreshRecentCache = useCallback(async () => {
+    const quotaBytes = settings.recentCacheQuotaMb * MB;
+    const [cachedItems, stats] = await Promise.all([
+      listCachedRecentMeta(),
+      getRecentCacheStats(quotaBytes),
+    ]);
+    setRecentCacheStats(stats);
+    if (cachedItems.length > 0) {
+      setRecentFiles((prev) => {
+        const byKey = new Map<string, RecentFileEntry>();
+        for (const item of cachedItems) {
+          byKey.set(item.key, item);
+        }
+        for (const legacy of prev) {
+          const k = legacy.cacheKey || makeRecentDocKey(legacy.fileName, legacy.filePath);
+          if (!byKey.has(k)) {
+            byKey.set(k, { ...legacy, cacheKey: k });
+          }
+        }
+        return Array.from(byKey.values()).sort(
+          (a, b) => (Date.parse(b.lastOpenedAt) || 0) - (Date.parse(a.lastOpenedAt) || 0)
+        );
+      });
+    }
+  }, [settings.recentCacheQuotaMb]);
+
+  useEffect(() => {
+    void refreshRecentCache();
+  }, [refreshRecentCache]);
 
   // Open built-in offline sample PDFs
   const handleOpenSample = useCallback(
@@ -667,7 +732,9 @@ export default function App() {
         prev.map((t) => (t.id === activeDoc.id ? { ...t, currentPage: clamped } : t))
       );
       if (settings.rememberLastPage) {
-        saveLastPageForDoc(activeDoc.filePath || activeDoc.fileName, clamped);
+        const docKey = activeDoc.filePath || activeDoc.fileName;
+        saveLastPageForDoc(docKey, clamped);
+        void updateCachedRecentLastPage(makeRecentDocKey(activeDoc.fileName, activeDoc.filePath), clamped);
       }
       const el = document.getElementById(`pdf-page-${clamped}`);
       if (el) {
@@ -712,13 +779,82 @@ export default function App() {
             )
           );
           showNotice(`Saved ${res.fileName || tab.fileName}`);
+          const savedName = res.fileName || tab.fileName;
+          const savedPath = res.filePath || tab.filePath;
+          const cacheKey = makeRecentDocKey(savedName, savedPath);
+          const proxy = proxyMapRef.current.get(tab.id);
+          void (async () => {
+            const thumb = proxy ? await renderPageThumbnailDataUrl(proxy, 1, 220, 0.72) : undefined;
+            const entry: RecentFileEntry = {
+              id: tab.id,
+              cacheKey,
+              fileName: savedName,
+              filePath: savedPath,
+              pageCount: tab.pageCount,
+              lastPage: tab.currentPage,
+              fileSize: savedBytes.byteLength,
+              lastOpenedAt: new Date().toISOString(),
+            };
+            recordRecentFile(entry, settings.maxRecentFiles);
+            const result = await putCachedRecentPdf(entry, savedBytes, thumb, {
+              quotaMb: settings.recentCacheQuotaMb,
+              maxEntries: settings.maxRecentFiles,
+            });
+            if (result.items.length > 0) setRecentFiles(result.items);
+            setRecentCacheStats(result.stats);
+          })();
         }
       } catch (err: any) {
         showNotice(err?.message || 'Unable to save PDF.');
       }
     },
-    [showNotice]
+    [settings.maxRecentFiles, settings.recentCacheQuotaMb, showNotice]
   );
+
+  const handleOpenRecent = useCallback(
+    async (entry: RecentFileEntry) => {
+      const key = entry.cacheKey || makeRecentDocKey(entry.fileName, entry.filePath);
+      const cached = await getCachedRecentPdfBytes(key);
+      if (cached) {
+        await openPdfFromBytes(cached.bytes, entry.fileName, { filePath: entry.filePath });
+        return;
+      }
+      if (entry.fileName === 'RJSP_Technical_Manual.pdf') {
+        await handleOpenSample('manual');
+        return;
+      }
+      if (entry.fileName === 'Quarterly_Engineering_Report.pdf') {
+        await handleOpenSample('report');
+        return;
+      }
+      showNotice(`Cached copy of ${entry.fileName} is unavailable — please select the file.`);
+      handleTriggerOpenFile();
+    },
+    [handleOpenSample, handleTriggerOpenFile, openPdfFromBytes, showNotice]
+  );
+
+  const handleRemoveRecent = useCallback(
+    async (entry: RecentFileEntry) => {
+      const key = entry.cacheKey || makeRecentDocKey(entry.fileName, entry.filePath);
+      removeRecentFileEntry(key);
+      await removeCachedRecentFile(key);
+      const [items, stats] = await Promise.all([
+        listCachedRecentMeta(),
+        getRecentCacheStats(settings.recentCacheQuotaMb * MB),
+      ]);
+      setRecentFiles(items);
+      setRecentCacheStats(stats);
+    },
+    [settings.recentCacheQuotaMb]
+  );
+
+  const handleClearRecentCache = useCallback(async () => {
+    clearRecentFileEntries();
+    await clearRecentFilesCache(false);
+    setRecentFiles([]);
+    setRecentCacheStats(await getRecentCacheStats(settings.recentCacheQuotaMb * MB));
+    showNotice('Cleared offline recent document cache.');
+  }, [settings.recentCacheQuotaMb, showNotice]);
 
   // Tab closing with unsaved confirmation
   const closeTabImmediately = useCallback(
@@ -2793,20 +2929,15 @@ export default function App() {
             buildKitFileCount={BUILD_KIT_MANIFEST.fileCount}
             buildKitProgress={buildKitProgress}
             recentFiles={recentFiles}
+            recentCacheStats={recentCacheStats}
             onOpenFile={handleTriggerOpenFile}
             onOpenSample={handleOpenSample}
             onOpenCreatePdf={() => setPageToolsInitialTab('create')}
             onOpenPageTools={() => setPageToolsInitialTab('merge')}
             onDownloadBuildKit={handleDownloadBuildKit}
-            onOpenRecentHint={(entry) => {
-              if (entry.fileName === 'RJSP_Technical_Manual.pdf') {
-                handleOpenSample('manual');
-              } else if (entry.fileName === 'Quarterly_Engineering_Report.pdf') {
-                handleOpenSample('report');
-              } else {
-                handleTriggerOpenFile();
-              }
-            }}
+            onOpenRecentHint={handleOpenRecent}
+            onRemoveRecent={handleRemoveRecent}
+            onClearRecentCache={handleClearRecentCache}
           />
         ) : activeDoc.error ? (
           <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
@@ -3492,6 +3623,8 @@ export default function App() {
           appVersion={desktopBridge.appVersion}
           isDesktop={desktopBridge.isDesktop}
           systemFonts={systemFonts}
+          recentCacheStats={recentCacheStats}
+          onClearRecentCache={handleClearRecentCache}
           onUpdate={updateSettings}
           onReplaceAll={replaceAllSettings}
           onClose={() => setShowSettingsModal(false)}

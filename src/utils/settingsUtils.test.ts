@@ -14,6 +14,7 @@ test('mergeReaderSettings clamps out-of-range values and falls back on invalid e
     accent: 'cobalt',
     uiFontScale: 175,
     maxRecentFiles: 99,
+    recentCacheQuotaMb: 2000,
     defaultZoomScale: 10,
     readingRulerHeight: 4,
     readingRulerOpacity: 2.5,
@@ -29,6 +30,7 @@ test('mergeReaderSettings clamps out-of-range values and falls back on invalid e
   assert.equal(merged.accent, 'cobalt');
   assert.equal(merged.uiFontScale, 100);
   assert.equal(merged.maxRecentFiles, 30);
+  assert.equal(merged.recentCacheQuotaMb, 500);
   assert.equal(merged.defaultZoomScale, 4.0);
   assert.equal(merged.readingRulerHeight, 24);
   assert.equal(merged.readingRulerOpacity, 0.8);
@@ -51,7 +53,7 @@ test('serializeSettingsBackup and parseImportedSettingsJson round-trip preferenc
     showPageGrid: true,
     warnExternalLinks: true,
   });
-  const json = serializeSettingsBackup(customized, '2.0.0');
+  const json = serializeSettingsBackup(customized, '2.1.0');
   const parsed = parseImportedSettingsJson(json);
 
   assert.equal(parsed.ok, true);

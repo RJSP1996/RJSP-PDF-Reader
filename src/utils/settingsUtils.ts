@@ -63,6 +63,7 @@ export function mergeReaderSettings(
     restoreSession: asBool(patch.restoreSession, base.restoreSession),
     confirmOnCloseDirty: asBool(patch.confirmOnCloseDirty, base.confirmOnCloseDirty),
     maxRecentFiles: Math.round(clampNum(patch.maxRecentFiles, 3, 30, base.maxRecentFiles)),
+    recentCacheQuotaMb: Math.round(clampNum(patch.recentCacheQuotaMb, 25, 500, base.recentCacheQuotaMb)),
     autoScrollDefaultSpeed: (AUTO_SPEEDS.has(rawAutoSpeed)
       ? rawAutoSpeed
       : base.autoScrollDefaultSpeed) as 0.5 | 1 | 2 | 3,

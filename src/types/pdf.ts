@@ -189,12 +189,16 @@ export interface OpenDocumentTab {
 
 export interface RecentFileEntry {
   id: string;
+  cacheKey?: string;
   fileName: string;
   filePath?: string;
   pageCount: number;
   lastPage: number;
   fileSize: number;
   lastOpenedAt: string;
+  thumbnailDataUrl?: string;
+  isCached?: boolean;
+  cachedBytes?: number;
 }
 
 export type PageGapMode = 'compact' | 'standard' | 'relaxed';
@@ -217,6 +221,7 @@ export interface ReaderSettings {
   restoreSession: boolean;
   confirmOnCloseDirty: boolean;
   maxRecentFiles: number;
+  recentCacheQuotaMb: number;
   autoScrollDefaultSpeed: 0.5 | 1 | 2 | 3;
 
   // Page Display & Rendering
@@ -267,6 +272,7 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   restoreSession: true,
   confirmOnCloseDirty: true,
   maxRecentFiles: 12,
+  recentCacheQuotaMb: 100,
   autoScrollDefaultSpeed: 1,
 
   defaultZoom: 'fit-width',

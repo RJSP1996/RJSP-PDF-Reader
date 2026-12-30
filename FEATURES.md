@@ -1,5 +1,6 @@
-# RJSP PDF Reader — Feature Reference (v2.0.0)
+# RJSP PDF Reader — Feature Reference (v2.1.0)
 
+- **Offline Reopenable Recent Documents (IndexedDB Cache)**: Recently opened PDFs are cached locally in IndexedDB with first-page JPEG thumbnails, last-read page sync, save-back cache refresh, per-item removal, clear cache control, configurable storage quota (`50 / 100 / 250 / 500 MB`), and automatic LRU eviction for 100% offline instant reopening.
 - **Comments Review Hub (Acrobat-Style)**: Tabbed right-panel review hub with live open/resolved/reply counts, search across comment text/authors/replies, status & type filters, sort order, Resolve/Reopen toggles, review status dropdowns (`open`, `accepted`, `rejected`, `completed`, `cancelled`), inline threaded replies, and one-click **Summary PDF**, **CSV**, **Markdown**, and **JSON** exports/imports.
 - **Print Studio with Size, Poster, Multiple (N-Up) & Booklet Modes**: Live preview Print dialog featuring Acrobat-style **Poster tiling** (100%–500% tile scale, overlap, cut marks, tile labels, tile only large pages, Grid Overview & Single Tile preview, lossless vector PDF save), N-Up sheets (2/4/6/9-up), and saddle-stitch Booklet imposition (Left/Right binding, Both/Front/Back subsets, sheet ranges, fold guide).
 

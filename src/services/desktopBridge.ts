@@ -136,17 +136,51 @@ export function loadRecentFiles(): RecentFileEntry[] {
 }
 
 export function recordRecentFile(entry: RecentFileEntry, maxItems = 12): RecentFileEntry[] {
-  const existing = loadRecentFiles().filter(
-    (item) => item.fileName !== entry.fileName || item.filePath !== entry.filePath
-  );
+  const entryKey = entry.cacheKey || `${entry.filePath ? `path:${entry.filePath.trim()}` : `name:${entry.fileName.trim().toLowerCase()}`}`;
+  const existing = loadRecentFiles().filter((item) => {
+    const itemKey = item.cacheKey || `${item.filePath ? `path:${item.filePath.trim()}` : `name:${item.fileName.trim().toLowerCase()}`}`;
+    return itemKey !== entryKey;
+  });
   const limit = Math.min(30, Math.max(3, Math.round(maxItems)));
-  const updated = [entry, ...existing].slice(0, limit);
+  // Keep localStorage lightweight — thumbnails and PDF bytes live in IndexedDB
+  const slimEntry: RecentFileEntry = {
+    id: entry.id,
+    cacheKey: entryKey,
+    fileName: entry.fileName,
+    filePath: entry.filePath,
+    pageCount: entry.pageCount,
+    lastPage: entry.lastPage,
+    fileSize: entry.fileSize,
+    lastOpenedAt: entry.lastOpenedAt,
+  };
+  const updated = [slimEntry, ...existing].slice(0, limit);
   try {
     localStorage.setItem(RECENTS_KEY, JSON.stringify(updated));
   } catch {
     // Ignore storage error
   }
   return updated;
+}
+
+export function removeRecentFileEntry(cacheKey: string): RecentFileEntry[] {
+  const updated = loadRecentFiles().filter((item) => {
+    const itemKey = item.cacheKey || `${item.filePath ? `path:${item.filePath.trim()}` : `name:${item.fileName.trim().toLowerCase()}`}`;
+    return itemKey !== cacheKey;
+  });
+  try {
+    localStorage.setItem(RECENTS_KEY, JSON.stringify(updated));
+  } catch {
+    // Ignore
+  }
+  return updated;
+}
+
+export function clearRecentFileEntries(): void {
+  try {
+    localStorage.removeItem(RECENTS_KEY);
+  } catch {
+    // Ignore
+  }
 }
 
 export function saveLastPageForDoc(docKey: string, page: number): void {
@@ -176,7 +210,7 @@ export const desktopBridge: DesktopBridgeApi = {
     return isDesktopRuntime();
   },
   get appVersion() {
-    return (typeof window !== 'undefined' && window.rjspDesktop?.appVersion) || '2.0.0';
+    return (typeof window !== 'undefined' && window.rjspDesktop?.appVersion) || '2.1.0';
   },
   get platform() {
     return (typeof window !== 'undefined' && window.rjspDesktop?.platform) || 'web-preview';

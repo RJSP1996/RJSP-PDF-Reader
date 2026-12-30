@@ -27,6 +27,8 @@ import {
   type ZoomPreset,
 } from '../types/pdf';
 import { desktopBridge, triggerBrowserDownload } from '../services/desktopBridge';
+import type { RecentCacheStats } from '../services/recentFilesCache';
+import { formatFileSize } from '../engine/pdfUtils';
 import {
   parseImportedSettingsJson,
   serializeSettingsBackup,
@@ -37,6 +39,8 @@ interface PreferencesModalProps {
   appVersion: string;
   isDesktop: boolean;
   systemFonts: SystemFontOption[];
+  recentCacheStats?: RecentCacheStats | null;
+  onClearRecentCache?: () => void;
   onUpdate: (patch: Partial<ReaderSettings>) => void;
   onReplaceAll: (next: ReaderSettings) => void;
   onClose: () => void;
@@ -157,6 +161,8 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
   appVersion,
   isDesktop,
   systemFonts,
+  recentCacheStats,
+  onClearRecentCache,
   onUpdate,
   onReplaceAll,
   onClose,
@@ -810,7 +816,54 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
                       <option value="20">20 recent files</option>
                     </select>
                   </label>
+                  <label className="space-y-1">
+                    <span className="font-medium">Offline Recent Cache Quota</span>
+                    <select
+                      value={String(settings.recentCacheQuotaMb)}
+                      onChange={(e) => onUpdate({ recentCacheQuotaMb: Number(e.target.value) })}
+                      className={selectClass}
+                    >
+                      <option value="50">50 MB</option>
+                      <option value="100">100 MB (Default)</option>
+                      <option value="250">250 MB</option>
+                      <option value="500">500 MB</option>
+                    </select>
+                  </label>
                 </div>
+
+                {recentCacheStats && (
+                  <div className="rounded border border-[#dcdcdc] bg-[#f7f7f7] p-3 dark:border-[#3f3f3f] dark:bg-[#252525]">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+                      <div>
+                        <div className="font-medium">Local IndexedDB Document Cache</div>
+                        <div className="mt-0.5 font-mono-tabular text-[11px] text-[#666666] dark:text-[#a0a0a0]">
+                          {recentCacheStats.cachedCount} PDF{recentCacheStats.cachedCount === 1 ? '' : 's'} cached · {formatFileSize(recentCacheStats.totalBytes)} of {formatFileSize(recentCacheStats.quotaBytes)}
+                        </div>
+                      </div>
+                      {onClearRecentCache && (
+                        <button
+                          type="button"
+                          onClick={onClearRecentCache}
+                          disabled={recentCacheStats.count === 0}
+                          className="h-7 rounded border border-[#c8c8c8] bg-white px-2.5 text-[11px] font-medium text-[#333333] hover:bg-[#ececec] disabled:opacity-45 dark:border-[#4b4b4b] dark:bg-[#2e2e2e] dark:text-[#ececec] dark:hover:bg-[#3a3a3a] cursor-pointer"
+                        >
+                          Clear Cached PDFs
+                        </button>
+                      )}
+                    </div>
+                    <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#e0e0e0] dark:bg-[#3a3a3a]">
+                      <div
+                        className="h-full rounded-full bg-[var(--accent-color)] transition-all"
+                        style={{
+                          width: `${Math.min(
+                            100,
+                            Math.round((recentCacheStats.totalBytes / Math.max(1, recentCacheStats.quotaBytes)) * 100)
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
 
                 <div className="divide-y divide-[#e6e6e6] rounded border border-[#dcdcdc] px-3.5 dark:divide-[#3a3a3a] dark:border-[#3f3f3f] dark:bg-[#252525]">
                   <ToggleRow

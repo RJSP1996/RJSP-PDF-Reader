@@ -448,6 +448,40 @@ export async function exportPageAsImage(
 }
 
 /**
+ * Renders a compact JPEG data URL thumbnail (default max width 220px) for caching
+ * inside the offline IndexedDB Recent Documents store.
+ */
+export async function renderPageThumbnailDataUrl(
+  proxy: PDFDocumentProxy,
+  pageNumber = 1,
+  maxWidth = 220,
+  quality = 0.72
+): Promise<string | undefined> {
+  if (typeof document === 'undefined' || pageNumber < 1 || pageNumber > proxy.numPages) {
+    return undefined;
+  }
+  try {
+    const page = await proxy.getPage(pageNumber);
+    const baseViewport = page.getViewport({ scale: 1, rotation: page.rotate });
+    const scale = Math.min(1, Math.max(0.1, maxWidth / Math.max(1, baseViewport.width)));
+    const viewport = page.getViewport({ scale, rotation: page.rotate });
+
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.floor(viewport.width));
+    canvas.height = Math.max(1, Math.floor(viewport.height));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return undefined;
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({ canvas, canvasContext: ctx, viewport }).promise;
+    return canvas.toDataURL('image/jpeg', quality);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Renders any page containing 'redact' annotations into a flat 2x DPI PNG image
  * with solid black rectangles burned over redacted coordinates so underlying text
  * and vectors are physically removed when replacing the PDF page.
