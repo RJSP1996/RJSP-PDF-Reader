@@ -1,0 +1,154 @@
+export type ViewMode = 'continuous' | 'single' | 'two-page' | 'two-page-cover';
+
+export type ZoomPreset = 'custom' | 'fit-page' | 'fit-width' | 'actual';
+
+export type ThemeMode = 'dark' | 'light' | 'system';
+
+export type SidebarTab = 'thumbnails' | 'outline' | 'bookmarks' | 'attachments';
+
+export type AnnotationTool =
+  | 'select'
+  | 'hand'
+  | 'highlight'
+  | 'underline'
+  | 'strikethrough'
+  | 'note'
+  | 'text'
+  | 'freehand'
+  | 'rectangle'
+  | 'circle'
+  | 'arrow'
+  | 'line';
+
+export type AccentColorId = 'coral' | 'cobalt' | 'emerald' | 'amber' | 'slate';
+
+export interface PdfPoint {
+  x: number; // Normalized 0..1 relative to page width
+  y: number; // Normalized 0..1 relative to page height (top-down)
+}
+
+export interface PdfAnnotation {
+  id: string;
+  pageNumber: number; // 1-indexed
+  type: Exclude<AnnotationTool, 'select' | 'hand'>;
+  color: string; // Hex color e.g. #F59E0B
+  opacity: number; // 0.1..1
+  strokeWidth: number;
+  x: number; // Normalized 0..1
+  y: number; // Normalized 0..1
+  width: number; // Normalized 0..1
+  height: number; // Normalized 0..1
+  points?: PdfPoint[]; // For freehand, line, arrow
+  text?: string; // For note, text comment
+  author: string;
+  createdAt: string;
+}
+
+export interface PdfOutlineNode {
+  id: string;
+  title: string;
+  pageNumber: number | null;
+  children: PdfOutlineNode[];
+}
+
+export interface PdfAttachmentItem {
+  name: string;
+  size: number;
+  content: Uint8Array;
+}
+
+export interface PdfDocumentMetadata {
+  title: string;
+  author: string;
+  subject: string;
+  keywords: string;
+  creator: string;
+  producer: string;
+  creationDate: string;
+  modificationDate: string;
+  pdfVersion: string;
+  fileSize: number;
+  pageCount: number;
+  isEncrypted: boolean;
+}
+
+export interface UserBookmark {
+  id: string;
+  pageNumber: number;
+  label: string;
+  createdAt: string;
+}
+
+export interface SearchMatch {
+  id: string;
+  pageNumber: number;
+  snippet: string;
+  matchIndexInPage: number;
+  query: string;
+}
+
+export interface OpenDocumentTab {
+  id: string;
+  fileName: string;
+  filePath?: string; // Native path when running inside Windows desktop
+  bytes: Uint8Array;
+  pageCount: number;
+  currentPage: number;
+  zoom: number; // 0.25 .. 64.0
+  zoomPreset: ZoomPreset;
+  viewMode: ViewMode;
+  rotation: number; // Global display rotation or per-page map
+  pageRotations: Record<number, number>; // 1-indexed page -> 0 | 90 | 180 | 270
+  annotations: PdfAnnotation[];
+  bookmarks: UserBookmark[];
+  outline: PdfOutlineNode[];
+  attachments: PdfAttachmentItem[];
+  metadata: PdfDocumentMetadata;
+  dirty: boolean;
+  loading: boolean;
+  error?: string;
+  passwordRequired?: boolean;
+  pageDimensions: Array<{ width: number; height: number }>;
+}
+
+export interface RecentFileEntry {
+  id: string;
+  fileName: string;
+  filePath?: string;
+  pageCount: number;
+  lastPage: number;
+  fileSize: number;
+  lastOpenedAt: string;
+}
+
+export interface ReaderSettings {
+  theme: ThemeMode;
+  accent: AccentColorId;
+  defaultZoom: ZoomPreset;
+  defaultZoomScale: number;
+  defaultLayout: ViewMode;
+  smoothScrolling: boolean;
+  hardwareAcceleration: boolean;
+  thumbnailQuality: 'standard' | 'high';
+  rememberLastPage: boolean;
+  restoreSession: boolean;
+  defaultSaveLocation: string;
+  associatePdfFiles: boolean;
+  explorerContextMenu: boolean;
+}
+
+export const DEFAULT_SETTINGS: ReaderSettings = {
+  theme: 'dark',
+  accent: 'coral',
+  defaultZoom: 'fit-width',
+  defaultZoomScale: 1.0,
+  defaultLayout: 'continuous',
+  smoothScrolling: true,
+  hardwareAcceleration: true,
+  thumbnailQuality: 'standard',
+  rememberLastPage: true,
+  restoreSession: true,
+  defaultSaveLocation: 'Documents\\RJSP PDF Reader',
+  associatePdfFiles: true,
+  explorerContextMenu: false,
+};

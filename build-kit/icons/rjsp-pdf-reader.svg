@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <defs>
+    <linearGradient id="bgGrad" x1="64" y1="32" x2="448" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2B303A"/>
+      <stop offset="100%" stop-color="#191C22"/>
+    </linearGradient>
+    <linearGradient id="docGrad" x1="140" y1="88" x2="372" y2="424" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F8F9FB"/>
+      <stop offset="100%" stop-color="#E2E6EE"/>
+    </linearGradient>
+    <linearGradient id="ribbonGrad" x1="176" y1="88" x2="260" y2="210" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#EA5846"/>
+      <stop offset="100%" stop-color="#C83727"/>
+    </linearGradient>
+    <filter id="docShadow" x="116" y="76" width="280" height="368" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#0A0C10" flood-opacity="0.45"/>
+    </filter>
+  </defs>
+
+  <!-- Outer Dark Charcoal Squircle with transparent background -->
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#bgGrad)"/>
+  <rect x="26" y="26" width="460" height="460" rx="106" stroke="#3F4756" stroke-width="4"/>
+
+  <!-- Document Sheet -->
+  <g filter="url(#docShadow)">
+    <path d="M148 92C148 87.5817 151.582 84 156 84H298L372 158V416C372 420.418 368.418 424 364 424H156C151.582 424 148 420.418 148 416V92Z" fill="url(#docGrad)"/>
+    <!-- Folded Page Corner -->
+    <path d="M298 84L372 158H306C301.582 158 298 154.418 298 150V84Z" fill="#CBD2DF"/>
+  </g>
+
+  <!-- Editorial Bookmark Ribbon -->
+  <path d="M180 84H232V208L206 188L180 208V84Z" fill="url(#ribbonGrad)"/>
+
+  <!-- Clean Document Typography Lines -->
+  <rect x="180" y="238" width="152" height="14" rx="7" fill="#323846"/>
+  <rect x="180" y="268" width="152" height="10" rx="5" fill="#7D8798"/>
+  <rect x="180" y="292" width="118" height="10" rx="5" fill="#9AA3B2"/>
+
+  <!-- Bottom PDF Emblem Bar -->
+  <rect x="172" y="334" width="168" height="58" rx="12" fill="#232730"/>
+  <text x="256" y="374" text-anchor="middle" fill="#F4F6F9" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="34" letter-spacing="4">PDF</text>
+</svg>

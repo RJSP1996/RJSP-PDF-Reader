@@ -1,0 +1,17 @@
+{
+  "name": "rjsp-pdf-reader-desktop",
+  "productName": "RJSP PDF Reader",
+  "version": "1.0.0",
+  "description": "Fast, lightweight, 100% offline Windows desktop PDF reader by RJSP (Rodney Jan S. Parian).",
+  "author": "RJSP (Rodney Jan S. Parian)",
+  "license": "Apache-2.0",
+  "main": "desktop/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --config desktop/electron-builder.yml --win"
+  },
+  "devDependencies": {
+    "electron": "^35.1.5",
+    "electron-builder": "^25.1.8"
+  }
+}

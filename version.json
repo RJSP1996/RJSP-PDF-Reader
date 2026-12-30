@@ -1,0 +1,9 @@
+{
+  "name": "RJSP PDF Reader",
+  "shortName": "RJSP PDF Reader",
+  "version": "1.0.0",
+  "build": "2026.12.30",
+  "author": "RJSP (Rodney Jan S. Parian)",
+  "copyright": "Copyright © 2026 RJSP (Rodney Jan S. Parian). All rights reserved.",
+  "appId": "com.rjsp.pdfreader"
+}

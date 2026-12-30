@@ -1,0 +1,49 @@
+appId: com.rjsp.pdfreader
+productName: RJSP PDF Reader
+copyright: Copyright © 2026 RJSP (Rodney Jan S. Parian)
+directories:
+  output: release
+  buildResources: build-kit/icons
+files:
+  - dist/**/*
+  - desktop/main.cjs
+  - desktop/preload.cjs
+  - version.json
+  - build-kit/icons/rjsp-pdf-reader.ico
+  - build-kit/icons/png/icon-256.png
+asar: true
+asarUnpack:
+  - build-kit/icons/**/*
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  icon: build-kit/icons/rjsp-pdf-reader.ico
+  artifactName: RJSP-PDF-Reader-${version}-${arch}-${env.BUILD_TYPE}.${ext}
+  publisherName: RJSP (Rodney Jan S. Parian)
+  requestedExecutionLevel: asInvoker
+fileAssociations:
+  - ext: pdf
+    name: RJSP PDF Document
+    description: Portable Document Format (.pdf)
+    role: Viewer
+    icon: build-kit/icons/rjsp-pdf-reader.ico
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: true
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: RJSP PDF Reader
+  installerIcon: build-kit/icons/rjsp-pdf-reader.ico
+  uninstallerIcon: build-kit/icons/rjsp-pdf-reader.ico
+  installerHeaderIcon: build-kit/icons/rjsp-pdf-reader.ico
+  deleteAppDataOnUninstall: false
+  artifactName: RJSP-PDF-Reader-Setup-${version}-x64.exe
+portable:
+  artifactName: RJSP-PDF-Reader-Portable-${version}-x64.exe

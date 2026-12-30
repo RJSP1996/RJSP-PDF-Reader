@@ -1,0 +1,1312 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { PDFDocumentProxy } from 'pdfjs-dist';
+import { AlertCircle, Copy, FileText, Plus, X } from 'lucide-react';
+import {
+  DEFAULT_SETTINGS,
+  type AccentColorId,
+  type AnnotationTool,
+  type OpenDocumentTab,
+  type PdfAnnotation,
+  type ReaderSettings,
+  type RecentFileEntry,
+  type SearchMatch,
+  type SidebarTab,
+  type ViewMode,
+  type ZoomPreset,
+} from './types/pdf';
+import {
+  buildPageRows,
+  clampZoom,
+  computeFitScale,
+  computeVisiblePageWindow,
+  searchPagesText,
+  stepZoom,
+} from './engine/pdfUtils';
+import {
+  PdfPasswordRequiredError,
+  exportPageAsImage,
+  extractRemainingSearchText,
+  loadPdfDocument,
+} from './engine/pdfDocumentService';
+import { extractEmbeddedRjspState, savePdfWithEdits } from './engine/pdfEditorService';
+import {
+  desktopBridge,
+  getLastPageForDoc,
+  loadPersistedSettings,
+  loadRecentFiles,
+  recordRecentFile,
+  saveLastPageForDoc,
+  savePersistedSettings,
+  triggerBrowserDownload,
+  type DesktopWindowState,
+} from './services/desktopBridge';
+import { TitleBar } from './components/TitleBar';
+import { MainToolbar } from './components/MainToolbar';
+import { LeftSidebar } from './components/LeftSidebar';
+import { PdfPageView } from './components/PdfPageView';
+import { RightInspector } from './components/RightInspector';
+import { WelcomeView } from './components/WelcomeView';
+import {
+  ConfirmCloseModal,
+  PageToolsModal,
+  PasswordModal,
+  SettingsModal,
+} from './components/Modals';
+
+const ACCENT_PALETTES: Record<AccentColorId, { main: string; hover: string; soft: string }> = {
+  coral: { main: '#e14d3b', hover: '#c93e2d', soft: 'rgba(225, 77, 59, 0.16)' },
+  cobalt: { main: '#3b82f6', hover: '#2563eb', soft: 'rgba(59, 130, 246, 0.18)' },
+  emerald: { main: '#10b981', hover: '#059669', soft: 'rgba(16, 185, 129, 0.16)' },
+  amber: { main: '#f59e0b', hover: '#d97706', soft: 'rgba(245, 158, 11, 0.16)' },
+  slate: { main: '#64748b', hover: '#475569', soft: 'rgba(100, 116, 139, 0.2)' },
+};
+
+const BUILD_KIT_DOWNLOAD_URL = './downloads/RJSP-PDF-Reader-Build-Kit-v1.0.0.zip';
+
+export default function App() {
+  const [settings, setSettings] = useState<ReaderSettings>(DEFAULT_SETTINGS);
+  const [recentFiles, setRecentFiles] = useState<RecentFileEntry[]>(() => loadRecentFiles());
+  const [tabs, setTabs] = useState<OpenDocumentTab[]>([]);
+  const [activeTabId, setActiveTabId] = useState<string | null>(null);
+
+  // Store PDFDocumentProxy + extracted search text per tab ID in refs to keep React state lean & serializable
+  const proxyMapRef = useRef<Map<string, PDFDocumentProxy>>(new Map());
+  const searchTextMapRef = useRef<Map<string, Array<{ pageNumber: number; text: string }>>>(
+    new Map()
+  );
+
+  // Workspace UI panels
+  const [showLeftSidebar, setShowLeftSidebar] = useState(true);
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>('thumbnails');
+  const [showRightPanel, setShowRightPanel] = useState(false);
+  const [showAnnotationBar, setShowAnnotationBar] = useState(false);
+  const [showSearchBar, setShowSearchBar] = useState(false);
+  const [isFullScreen, setIsFullScreen] = useState(false);
+  const [windowState, setWindowState] = useState<DesktopWindowState>({
+    isMaximized: false,
+    isFullScreen: false,
+  });
+
+  // Annotation tool state
+  const [activeTool, setActiveTool] = useState<AnnotationTool>('select');
+  const [annotationColor, setAnnotationColor] = useState('#facc15');
+  const [annotationOpacity, setAnnotationOpacity] = useState(0.85);
+  const [annotationStroke, setAnnotationStroke] = useState(2.5);
+  const [selectedAnnotationId, setSelectedAnnotationId] = useState<string | null>(null);
+
+  // Search state
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchCaseSensitive, setSearchCaseSensitive] = useState(false);
+  const [searchMatches, setSearchMatches] = useState<SearchMatch[]>([]);
+  const [searchMatchIdx, setSearchMatchIdx] = useState(0);
+
+  // Modals & transient states
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [pageToolsInitialTab, setPageToolsInitialTab] = useState<
+    'organize' | 'merge' | 'split' | 'create' | null
+  >(null);
+  const [passwordPrompt, setPasswordPrompt] = useState<{
+    fileName: string;
+    filePath?: string;
+    bytes: Uint8Array;
+    incorrect: boolean;
+  } | null>(null);
+  const [confirmCloseTabId, setConfirmCloseTabId] = useState<string | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [selectionFloatingText, setSelectionFloatingText] = useState<string>('');
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const [viewportSize, setViewportSize] = useState({ width: 960, height: 720 });
+  const viewportSizeRef = useRef(viewportSize);
+  viewportSizeRef.current = viewportSize;
+  const autostartTriggeredRef = useRef(false);
+
+  const activeDoc = useMemo(
+    () => tabs.find((t) => t.id === activeTabId) ?? null,
+    [tabs, activeTabId]
+  );
+
+  const showNotice = useCallback((msg: string) => {
+    setToastMsg(msg);
+  }, []);
+
+  useEffect(() => {
+    if (!toastMsg) return;
+    const t = setTimeout(() => setToastMsg(null), 3200);
+    return () => clearTimeout(t);
+  }, [toastMsg]);
+
+  // Load settings & subscribe to desktop window events
+  useEffect(() => {
+    loadPersistedSettings().then((loaded) => setSettings(loaded));
+    const unsubWin = desktopBridge.onWindowStateChange((state) => {
+      setWindowState(state);
+      setIsFullScreen(state.isFullScreen);
+    });
+    return () => {
+      unsubWin();
+    };
+  }, []);
+
+  // Resolve Dark/Light theme + CSS accent variables
+  const [systemPrefersDark, setSystemPrefersDark] = useState(() =>
+    typeof window !== 'undefined'
+      ? window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? true
+      : true
+  );
+
+  useEffect(() => {
+    const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
+    if (!mq) return;
+    const listener = (e: MediaQueryListEvent) => setSystemPrefersDark(e.matches);
+    mq.addEventListener('change', listener);
+    return () => mq.removeEventListener('change', listener);
+  }, []);
+
+  const resolvedDark =
+    settings.theme === 'dark' || (settings.theme === 'system' && systemPrefersDark);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle('dark', resolvedDark);
+    const palette = ACCENT_PALETTES[settings.accent] ?? ACCENT_PALETTES.coral;
+    root.style.setProperty('--accent-color', palette.main);
+    root.style.setProperty('--accent-hover', palette.hover);
+    root.style.setProperty('--accent-soft', palette.soft);
+  }, [resolvedDark, settings.accent]);
+
+  // Observe viewport size for automatic resolution & DPI adaptation
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (rect) {
+        setViewportSize({ width: rect.width, height: rect.height });
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [activeTabId, showLeftSidebar, showRightPanel, showAnnotationBar, showSearchBar]);
+
+  // Recalculate zoom whenever Fit Page / Fit Width is active and viewport resizes
+  useEffect(() => {
+    if (!activeDoc) return;
+    if (activeDoc.zoomPreset === 'fit-page' || activeDoc.zoomPreset === 'fit-width') {
+      const dim = activeDoc.pageDimensions[activeDoc.currentPage - 1] ?? {
+        width: 612,
+        height: 792,
+      };
+      const rot = activeDoc.pageRotations[activeDoc.currentPage] ?? 0;
+      const w = rot % 180 !== 0 ? dim.height : dim.width;
+      const h = rot % 180 !== 0 ? dim.width : dim.height;
+      const nextZoom = computeFitScale(
+        activeDoc.zoomPreset,
+        viewportSize.width,
+        viewportSize.height,
+        w,
+        h,
+        activeDoc.viewMode,
+        activeDoc.zoom
+      );
+      if (Math.abs(nextZoom - activeDoc.zoom) > 0.005) {
+        setTabs((prev) =>
+          prev.map((t) => (t.id === activeDoc.id ? { ...t, zoom: nextZoom } : t))
+        );
+      }
+    }
+  }, [
+    activeDoc?.id,
+    activeDoc?.zoomPreset,
+    activeDoc?.viewMode,
+    activeDoc?.currentPage,
+    viewportSize.width,
+    viewportSize.height,
+  ]);
+
+  // Open a PDF buffer into a tab
+  const openPdfFromBytes = useCallback(
+    async (
+      bytes: Uint8Array,
+      fileName: string,
+      options?: { filePath?: string; password?: string; replaceTabId?: string }
+    ) => {
+      const id = options?.replaceTabId || `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      try {
+        const loaded = await loadPdfDocument(bytes, { password: options?.password });
+        // Clean previous proxy if replacing
+        if (options?.replaceTabId) {
+          proxyMapRef.current.get(options.replaceTabId)?.cleanup?.();
+        }
+        proxyMapRef.current.set(id, loaded.proxy);
+        searchTextMapRef.current.set(id, loaded.pagesText);
+
+        // Background extraction for large docs > 300 pages
+        if (loaded.pageCount > loaded.pagesText.length) {
+          extractRemainingSearchText(loaded.proxy, loaded.pagesText).then((full) => {
+            searchTextMapRef.current.set(id, full);
+          });
+        }
+
+        const embedded = extractEmbeddedRjspState(loaded.metadata.subject || '');
+        const rememberedPage = settings.rememberLastPage
+          ? getLastPageForDoc(options?.filePath || fileName)
+          : null;
+        const startPage =
+          rememberedPage && rememberedPage >= 1 && rememberedPage <= loaded.pageCount
+            ? rememberedPage
+            : 1;
+
+        const firstDim = loaded.pageDimensions[0] ?? { width: 612, height: 792 };
+        const curViewport = viewportSizeRef.current;
+        const initialZoom = computeFitScale(
+          settings.defaultZoom,
+          curViewport.width,
+          curViewport.height,
+          firstDim.width,
+          firstDim.height,
+          settings.defaultLayout,
+          settings.defaultZoomScale
+        );
+
+        const newTab: OpenDocumentTab = {
+          id,
+          fileName,
+          filePath: options?.filePath,
+          bytes,
+          pageCount: loaded.pageCount,
+          currentPage: startPage,
+          zoom: initialZoom,
+          zoomPreset: settings.defaultZoom,
+          viewMode: settings.defaultLayout,
+          rotation: 0,
+          pageRotations: {},
+          annotations: embedded?.annotations ?? [],
+          bookmarks: embedded?.bookmarks ?? [],
+          outline: loaded.outline,
+          attachments: loaded.attachments,
+          metadata: loaded.metadata,
+          dirty: false,
+          loading: false,
+          pageDimensions: loaded.pageDimensions,
+        };
+
+        setTabs((prev) => {
+          if (options?.replaceTabId) {
+            return prev.map((t) => (t.id === options.replaceTabId ? newTab : t));
+          }
+          return [...prev, newTab];
+        });
+        setActiveTabId(id);
+        setPasswordPrompt(null);
+
+        const updatedRecents = recordRecentFile({
+          id,
+          fileName,
+          filePath: options?.filePath,
+          pageCount: loaded.pageCount,
+          lastPage: startPage,
+          fileSize: bytes.byteLength,
+          lastOpenedAt: new Date().toISOString(),
+        });
+        setRecentFiles(updatedRecents);
+      } catch (err: any) {
+        if (err instanceof PdfPasswordRequiredError) {
+          setPasswordPrompt({
+            fileName,
+            filePath: options?.filePath,
+            bytes,
+            incorrect: err.incorrectPassword,
+          });
+          return;
+        }
+        // Show graceful error tab for corrupted / invalid PDFs
+        const errorTab: OpenDocumentTab = {
+          id,
+          fileName,
+          filePath: options?.filePath,
+          bytes,
+          pageCount: 0,
+          currentPage: 1,
+          zoom: 1,
+          zoomPreset: 'actual',
+          viewMode: 'single',
+          rotation: 0,
+          pageRotations: {},
+          annotations: [],
+          bookmarks: [],
+          outline: [],
+          attachments: [],
+          metadata: {
+            title: fileName,
+            author: '',
+            subject: '',
+            keywords: '',
+            creator: '',
+            producer: '',
+            creationDate: '—',
+            modificationDate: '—',
+            pdfVersion: '—',
+            fileSize: bytes.byteLength,
+            pageCount: 0,
+            isEncrypted: false,
+          },
+          dirty: false,
+          loading: false,
+          error: err?.message || 'Unable to parse PDF file.',
+          pageDimensions: [],
+        };
+        setTabs((prev) => [...prev, errorTab]);
+        setActiveTabId(id);
+      }
+    },
+    [settings]
+  );
+
+  // Open built-in offline sample PDFs
+  const handleOpenSample = useCallback(
+    async (sample: 'manual' | 'report') => {
+      const fileName =
+        sample === 'manual' ? 'RJSP_Technical_Manual.pdf' : 'Quarterly_Engineering_Report.pdf';
+      try {
+        const res = await fetch(`./samples/${fileName}`);
+        if (!res.ok) throw new Error(`Sample file ${fileName} could not be loaded.`);
+        const buf = new Uint8Array(await res.arrayBuffer());
+        await openPdfFromBytes(buf, fileName);
+      } catch (err: any) {
+        showNotice(err?.message || 'Failed to load sample PDF.');
+      }
+    },
+    [openPdfFromBytes, showNotice]
+  );
+
+  // Support ?autostart=1 for instant document workspace preview / testing
+  useEffect(() => {
+    if (autostartTriggeredRef.current) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('autostart') === '1') {
+      autostartTriggeredRef.current = true;
+      handleOpenSample('manual');
+    }
+  }, [handleOpenSample]);
+
+  // Listen for native Windows "Open With" external file launch events
+  useEffect(() => {
+    return desktopBridge.onOpenExternalFile((payload) => {
+      openPdfFromBytes(new Uint8Array(payload.bytes), payload.fileName, {
+        filePath: payload.filePath,
+      });
+    });
+  }, [openPdfFromBytes]);
+
+  // Open file picker (Native dialog in Electron, HTML file input in Web Preview)
+  const handleTriggerOpenFile = useCallback(async () => {
+    if (desktopBridge.isDesktop) {
+      const picked = await desktopBridge.openPdfDialog();
+      if (picked) {
+        for (const item of picked) {
+          await openPdfFromBytes(item.bytes, item.fileName, { filePath: item.filePath });
+        }
+      }
+      return;
+    }
+    fileInputRef.current?.click();
+  }, [openPdfFromBytes]);
+
+  const handleFileInputChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    for (const file of files) {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      await openPdfFromBytes(bytes, file.name);
+    }
+    e.target.value = '';
+  };
+
+  // Drag-and-drop PDF opening
+  const handleDrop = async (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragOver(false);
+    const files = Array.from(e.dataTransfer.files || []);
+    for (const file of files) {
+      if (file.name.toLowerCase().endsWith('.pdf') || file.type === 'application/pdf') {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        await openPdfFromBytes(bytes, file.name, {
+          filePath: (file as any).path || undefined,
+        });
+      }
+    }
+  };
+
+  // Navigation
+  const goToPage = useCallback(
+    (pageNumber: number) => {
+      if (!activeDoc) return;
+      const clamped = Math.min(activeDoc.pageCount, Math.max(1, pageNumber));
+      setTabs((prev) =>
+        prev.map((t) => (t.id === activeDoc.id ? { ...t, currentPage: clamped } : t))
+      );
+      if (settings.rememberLastPage) {
+        saveLastPageForDoc(activeDoc.filePath || activeDoc.fileName, clamped);
+      }
+      const el = document.getElementById(`pdf-page-${clamped}`);
+      if (el) {
+        el.scrollIntoView({
+          behavior: settings.smoothScrolling ? 'smooth' : 'auto',
+          block: 'start',
+        });
+      }
+    },
+    [activeDoc, settings.rememberLastPage, settings.smoothScrolling]
+  );
+
+  // Save / Save As
+  const saveDocument = useCallback(
+    async (tab: OpenDocumentTab, forceSaveAs: boolean) => {
+      try {
+        const savedBytes = await savePdfWithEdits(tab.bytes, {
+          annotations: tab.annotations,
+          bookmarks: tab.bookmarks,
+          pageRotations: tab.pageRotations,
+        });
+        const res = await desktopBridge.savePdfDialog(
+          tab.fileName,
+          savedBytes,
+          forceSaveAs ? undefined : tab.filePath
+        );
+        if (res.saved) {
+          setTabs((prev) =>
+            prev.map((t) =>
+              t.id === tab.id
+                ? {
+                    ...t,
+                    bytes: savedBytes,
+                    filePath: res.filePath || t.filePath,
+                    fileName: res.fileName || t.fileName,
+                    dirty: false,
+                  }
+                : t
+            )
+          );
+          showNotice(`Saved ${res.fileName || tab.fileName}`);
+        }
+      } catch (err: any) {
+        showNotice(err?.message || 'Unable to save PDF.');
+      }
+    },
+    [showNotice]
+  );
+
+  // Tab closing with unsaved confirmation
+  const closeTabImmediately = useCallback(
+    (tabId: string) => {
+      proxyMapRef.current.get(tabId)?.cleanup?.();
+      proxyMapRef.current.delete(tabId);
+      searchTextMapRef.current.delete(tabId);
+      setTabs((prev) => {
+        const remaining = prev.filter((t) => t.id !== tabId);
+        if (activeTabId === tabId) {
+          setActiveTabId(remaining.length > 0 ? remaining[remaining.length - 1].id : null);
+        }
+        return remaining;
+      });
+    },
+    [activeTabId]
+  );
+
+  const requestCloseTab = useCallback(
+    (tabId: string) => {
+      const target = tabs.find((t) => t.id === tabId);
+      if (target?.dirty) {
+        setConfirmCloseTabId(tabId);
+      } else {
+        closeTabImmediately(tabId);
+      }
+    },
+    [tabs, closeTabImmediately]
+  );
+
+  // Search computation
+  useEffect(() => {
+    if (!activeDoc || !searchQuery.trim()) {
+      setSearchMatches([]);
+      setSearchMatchIdx(0);
+      return;
+    }
+    const pagesText = searchTextMapRef.current.get(activeDoc.id) || [];
+    const matches = searchPagesText(pagesText, searchQuery, searchCaseSensitive);
+    setSearchMatches(matches);
+    setSearchMatchIdx(0);
+    if (matches.length > 0) {
+      goToPage(matches[0].pageNumber);
+    }
+  }, [activeDoc?.id, searchQuery, searchCaseSensitive]);
+
+  const navigateSearch = useCallback(
+    (dir: 'next' | 'prev') => {
+      if (searchMatches.length === 0) return;
+      const nextIdx =
+        dir === 'next'
+          ? (searchMatchIdx + 1) % searchMatches.length
+          : (searchMatchIdx - 1 + searchMatches.length) % searchMatches.length;
+      setSearchMatchIdx(nextIdx);
+      goToPage(searchMatches[nextIdx].pageNumber);
+    },
+    [searchMatches, searchMatchIdx, goToPage]
+  );
+
+  // Zoom & View helpers
+  const setZoomForActive = useCallback(
+    (zoom: number, preset: ZoomPreset) => {
+      if (!activeDoc) return;
+      const dim = activeDoc.pageDimensions[activeDoc.currentPage - 1] ?? {
+        width: 612,
+        height: 792,
+      };
+      const rot = activeDoc.pageRotations[activeDoc.currentPage] ?? 0;
+      const w = rot % 180 !== 0 ? dim.height : dim.width;
+      const h = rot % 180 !== 0 ? dim.width : dim.height;
+      const computed =
+        preset === 'custom'
+          ? clampZoom(zoom)
+          : computeFitScale(
+              preset,
+              viewportSize.width,
+              viewportSize.height,
+              w,
+              h,
+              activeDoc.viewMode,
+              zoom
+            );
+
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.id === activeDoc.id ? { ...t, zoom: computed, zoomPreset: preset } : t
+        )
+      );
+    },
+    [activeDoc, viewportSize.width, viewportSize.height]
+  );
+
+  const stepZoomActive = useCallback(
+    (dir: 'in' | 'out') => {
+      if (!activeDoc) return;
+      const next = stepZoom(activeDoc.zoom, dir);
+      setZoomForActive(next, 'custom');
+    },
+    [activeDoc, setZoomForActive]
+  );
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable);
+
+      if (e.key === 'F11') {
+        e.preventDefault();
+        const next = !isFullScreen;
+        setIsFullScreen(next);
+        desktopBridge.setFullScreen(next);
+        return;
+      }
+
+      if (e.key === 'Escape' && isFullScreen) {
+        setIsFullScreen(false);
+        desktopBridge.setFullScreen(false);
+        return;
+      }
+
+      if (e.ctrlKey || e.metaKey) {
+        const k = e.key.toLowerCase();
+        if (k === 'o') {
+          e.preventDefault();
+          handleTriggerOpenFile();
+        } else if (k === 's' && e.shiftKey && activeDoc) {
+          e.preventDefault();
+          saveDocument(activeDoc, true);
+        } else if (k === 's' && activeDoc) {
+          e.preventDefault();
+          saveDocument(activeDoc, false);
+        } else if (k === 'p' && activeDoc) {
+          e.preventDefault();
+          desktopBridge.printCurrentView();
+        } else if (k === 'f' && activeDoc) {
+          e.preventDefault();
+          setShowSearchBar(true);
+        } else if ((k === '=' || k === '+') && activeDoc) {
+          e.preventDefault();
+          stepZoomActive('in');
+        } else if (k === '-' && activeDoc) {
+          e.preventDefault();
+          stepZoomActive('out');
+        } else if (k === '0' && activeDoc) {
+          e.preventDefault();
+          setZoomForActive(1, 'fit-page');
+        } else if (k === '1' && activeDoc) {
+          e.preventDefault();
+          setZoomForActive(1, 'actual');
+        } else if (k === '2' && activeDoc) {
+          e.preventDefault();
+          setZoomForActive(1, 'fit-width');
+        } else if (e.key === 'Tab' && tabs.length > 1 && activeTabId) {
+          e.preventDefault();
+          const idx = tabs.findIndex((t) => t.id === activeTabId);
+          const nextIdx = e.shiftKey
+            ? (idx - 1 + tabs.length) % tabs.length
+            : (idx + 1) % tabs.length;
+          setActiveTabId(tabs[nextIdx].id);
+        }
+        return;
+      }
+
+      if (!isTyping && activeDoc && !activeDoc.error) {
+        if (e.key === 'Home') {
+          e.preventDefault();
+          goToPage(1);
+        } else if (e.key === 'End') {
+          e.preventDefault();
+          goToPage(activeDoc.pageCount);
+        } else if (e.key === 'PageUp') {
+          e.preventDefault();
+          goToPage(activeDoc.currentPage - 1);
+        } else if (e.key === 'PageDown') {
+          e.preventDefault();
+          goToPage(activeDoc.currentPage + 1);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    activeDoc,
+    activeTabId,
+    tabs,
+    isFullScreen,
+    handleTriggerOpenFile,
+    saveDocument,
+    stepZoomActive,
+    setZoomForActive,
+    goToPage,
+  ]);
+
+  // Text selection detection for quick "Copy Selected Text" bar
+  useEffect(() => {
+    const onSelectionChange = () => {
+      const sel = window.getSelection()?.toString().trim() || '';
+      setSelectionFloatingText(sel);
+    };
+    document.addEventListener('selectionchange', onSelectionChange);
+    return () => document.removeEventListener('selectionchange', onSelectionChange);
+  }, []);
+
+  // Scroll tracking in continuous mode to keep currentPage synced
+  const handleViewportScroll = () => {
+    if (!activeDoc || activeDoc.viewMode === 'single' || !viewportRef.current) return;
+    const container = viewportRef.current;
+    const midY = container.getBoundingClientRect().top + container.clientHeight * 0.35;
+    let closestPage = activeDoc.currentPage;
+    let bestDist = Infinity;
+
+    const nodes = container.querySelectorAll<HTMLElement>('[data-page-number]');
+    nodes.forEach((node) => {
+      const rect = node.getBoundingClientRect();
+      const dist = Math.abs(rect.top + rect.height * 0.35 - midY);
+      if (dist < bestDist) {
+        bestDist = dist;
+        const p = Number.parseInt(node.dataset.pageNumber || '1', 10);
+        if (Number.isFinite(p)) closestPage = p;
+      }
+    });
+
+    if (closestPage !== activeDoc.currentPage) {
+      setTabs((prev) =>
+        prev.map((t) => (t.id === activeDoc.id ? { ...t, currentPage: closestPage } : t))
+      );
+    }
+  };
+
+  // Mouse wheel zoom (Ctrl + Wheel)
+  const handleWheel = (e: React.WheelEvent) => {
+    if (e.ctrlKey && activeDoc) {
+      e.preventDefault();
+      stepZoomActive(e.deltaY < 0 ? 'in' : 'out');
+    }
+  };
+
+  const handleDownloadBuildKit = () => {
+    const link = document.createElement('a');
+    link.href = BUILD_KIT_DOWNLOAD_URL;
+    link.download = 'RJSP-PDF-Reader-Build-Kit-v1.0.0.zip';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    showNotice('Downloading Windows Build Kit (RJSP-PDF-Reader-Build-Kit-v1.0.0.zip)...');
+  };
+
+  const updateSettings = (patch: Partial<ReaderSettings>) => {
+    setSettings((prev) => {
+      const next = { ...prev, ...patch };
+      savePersistedSettings(next);
+      return next;
+    });
+  };
+
+  const activeProxy = activeDoc ? proxyMapRef.current.get(activeDoc.id) ?? null : null;
+
+  const pageRows = useMemo(() => {
+    if (!activeDoc || activeDoc.pageCount === 0) return [];
+    return buildPageRows(activeDoc.pageCount, activeDoc.viewMode, activeDoc.currentPage);
+  }, [activeDoc?.pageCount, activeDoc?.viewMode, activeDoc?.currentPage]);
+
+  const visibleWindow = useMemo(() => {
+    if (!activeDoc) return new Set<number>();
+    return computeVisiblePageWindow(activeDoc.currentPage, activeDoc.pageCount, 2);
+  }, [activeDoc?.currentPage, activeDoc?.pageCount]);
+
+  const focusedSearchPage =
+    searchMatches.length > 0 ? searchMatches[searchMatchIdx]?.pageNumber ?? null : null;
+
+  return (
+    <div
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDragOver(true);
+      }}
+      onDragLeave={() => setDragOver(false)}
+      onDrop={handleDrop}
+      className="relative flex h-screen w-screen flex-col overflow-hidden bg-[#f1f3f6] text-slate-900 dark:bg-[#181a1f] dark:text-[#e6e8ec]"
+    >
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".pdf,application/pdf"
+        multiple
+        onChange={handleFileInputChange}
+        className="hidden"
+      />
+
+      {/* Top Window Title Bar */}
+      {!isFullScreen && (
+        <TitleBar
+          activeDoc={activeDoc}
+          isDesktop={desktopBridge.isDesktop}
+          appVersion={desktopBridge.appVersion}
+          windowState={windowState}
+          theme={settings.theme}
+          resolvedDark={resolvedDark}
+          onCycleTheme={() => {
+            const order: ReaderSettings['theme'][] = ['dark', 'light', 'system'];
+            const next = order[(order.indexOf(settings.theme) + 1) % order.length];
+            updateSettings({ theme: next });
+          }}
+          onOpenSettings={() => setShowSettingsModal(true)}
+          onDownloadBuildKit={handleDownloadBuildKit}
+          onMinimize={() => desktopBridge.minimizeWindow()}
+          onToggleMaximize={() => desktopBridge.toggleMaximizeWindow()}
+          onCloseWindow={() => desktopBridge.closeWindow()}
+        />
+      )}
+
+      {/* Document Tab Strip */}
+      {tabs.length > 0 && !isFullScreen && (
+        <div
+          className="no-print flex h-8 shrink-0 items-center gap-1 overflow-x-auto border-b border-slate-200 bg-slate-200/70 px-2 dark:border-[#2d323d] dark:bg-[#17191e]"
+          role="tablist"
+          aria-label="Open PDF Documents"
+        >
+          {tabs.map((tab) => {
+            const isActive = tab.id === activeTabId;
+            return (
+              <div
+                key={tab.id}
+                role="tab"
+                aria-selected={isActive}
+                className={`group flex h-6.5 max-w-[220px] shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs transition-colors ${
+                  isActive
+                    ? 'bg-white font-medium text-slate-900 shadow-xs dark:bg-[#252932] dark:text-white'
+                    : 'text-slate-600 hover:bg-slate-200 dark:text-[#9ca3af] dark:hover:bg-[#21242c]'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => setActiveTabId(tab.id)}
+                  className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-left cursor-pointer"
+                >
+                  <FileText className="h-3 w-3 shrink-0 text-[var(--accent-color)]" />
+                  <span className="truncate">{tab.fileName}</span>
+                  {tab.dirty && (
+                    <span className="text-[var(--accent-color)]" title="Modified">
+                      *
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => requestCloseTab(tab.id)}
+                  aria-label={`Close ${tab.fileName}`}
+                  className="rounded p-0.5 text-slate-400 hover:bg-slate-300/60 hover:text-slate-900 dark:hover:bg-[#353b48] dark:hover:text-white cursor-pointer"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            );
+          })}
+          <button
+            type="button"
+            onClick={handleTriggerOpenFile}
+            aria-label="Open another PDF in new tab"
+            title="Open PDF in New Tab (Ctrl+O)"
+            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-500 hover:bg-slate-300/60 dark:text-[#9ca3af] dark:hover:bg-[#252932] cursor-pointer"
+          >
+            <Plus className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Main Toolbar + Annotation Bar + Find Bar */}
+      <MainToolbar
+        activeDoc={activeDoc}
+        showLeftSidebar={showLeftSidebar}
+        showRightPanel={showRightPanel}
+        showAnnotationBar={showAnnotationBar}
+        showSearchBar={showSearchBar}
+        isFullScreen={isFullScreen}
+        activeTool={activeTool}
+        annotationColor={annotationColor}
+        annotationOpacity={annotationOpacity}
+        annotationStroke={annotationStroke}
+        selectedAnnotationId={selectedAnnotationId}
+        searchQuery={searchQuery}
+        searchCaseSensitive={searchCaseSensitive}
+        searchMatchIndex={searchMatchIdx}
+        searchTotalMatches={searchMatches.length}
+        onOpenFile={handleTriggerOpenFile}
+        onSave={() => activeDoc && saveDocument(activeDoc, false)}
+        onSaveAs={() => activeDoc && saveDocument(activeDoc, true)}
+        onPrint={() => desktopBridge.printCurrentView()}
+        onOpenPageTools={() => setPageToolsInitialTab(activeDoc ? 'organize' : 'merge')}
+        onCreatePdf={() => setPageToolsInitialTab('create')}
+        onGoToPage={goToPage}
+        onZoomStep={stepZoomActive}
+        onSetZoom={setZoomForActive}
+        onChangeViewMode={(mode: ViewMode) =>
+          activeDoc &&
+          setTabs((prev) =>
+            prev.map((t) => (t.id === activeDoc.id ? { ...t, viewMode: mode } : t))
+          )
+        }
+        onRotate={(delta) => {
+          if (!activeDoc) return;
+          const p = activeDoc.currentPage;
+          const cur = activeDoc.pageRotations[p] ?? 0;
+          const nextRot = (cur + delta + 360) % 360;
+          setTabs((prev) =>
+            prev.map((t) =>
+              t.id === activeDoc.id
+                ? {
+                    ...t,
+                    dirty: true,
+                    pageRotations: { ...t.pageRotations, [p]: nextRot },
+                  }
+                : t
+            )
+          );
+        }}
+        onToggleLeftSidebar={() => setShowLeftSidebar((s) => !s)}
+        onToggleRightPanel={() => setShowRightPanel((s) => !s)}
+        onToggleAnnotationBar={() => setShowAnnotationBar((s) => !s)}
+        onToggleSearchBar={() => setShowSearchBar((s) => !s)}
+        onToggleFullScreen={() => {
+          const next = !isFullScreen;
+          setIsFullScreen(next);
+          desktopBridge.setFullScreen(next);
+        }}
+        onSelectTool={setActiveTool}
+        onChangeAnnotationColor={setAnnotationColor}
+        onChangeAnnotationOpacity={setAnnotationOpacity}
+        onChangeAnnotationStroke={setAnnotationStroke}
+        onDeleteSelectedAnnotation={() => {
+          if (!activeDoc || !selectedAnnotationId) return;
+          setTabs((prev) =>
+            prev.map((t) =>
+              t.id === activeDoc.id
+                ? {
+                    ...t,
+                    dirty: true,
+                    annotations: t.annotations.filter((a) => a.id !== selectedAnnotationId),
+                  }
+                : t
+            )
+          );
+          setSelectedAnnotationId(null);
+        }}
+        onSearchQueryChange={setSearchQuery}
+        onToggleCaseSensitive={() => setSearchCaseSensitive((s) => !s)}
+        onSearchNavigate={navigateSearch}
+      />
+
+      {/* Main Split Workspace */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {/* Left Navigation Sidebar */}
+        {activeDoc && showLeftSidebar && !isFullScreen && !activeDoc.error && (
+          <LeftSidebar
+            doc={activeDoc}
+            proxy={activeProxy}
+            activeTab={sidebarTab}
+            thumbnailQuality={settings.thumbnailQuality}
+            onChangeTab={setSidebarTab}
+            onSelectPage={goToPage}
+            onAddBookmark={() => {
+              const label = `Section · Page ${activeDoc.currentPage}`;
+              const bm = {
+                id: `bm-${Date.now()}`,
+                pageNumber: activeDoc.currentPage,
+                label,
+                createdAt: new Date().toISOString(),
+              };
+              setTabs((prev) =>
+                prev.map((t) =>
+                  t.id === activeDoc.id
+                    ? { ...t, dirty: true, bookmarks: [...t.bookmarks, bm] }
+                    : t
+                )
+              );
+              showNotice(`Bookmarked page ${activeDoc.currentPage}`);
+            }}
+            onDeleteBookmark={(bmId) => {
+              setTabs((prev) =>
+                prev.map((t) =>
+                  t.id === activeDoc.id
+                    ? { ...t, dirty: true, bookmarks: t.bookmarks.filter((b) => b.id !== bmId) }
+                    : t
+                )
+              );
+            }}
+          />
+        )}
+
+        {/* Center Document Viewport OR Welcome View */}
+        {!activeDoc ? (
+          <WelcomeView
+            isDesktop={desktopBridge.isDesktop}
+            appVersion={desktopBridge.appVersion}
+            recentFiles={recentFiles}
+            onOpenFile={handleTriggerOpenFile}
+            onOpenSample={handleOpenSample}
+            onOpenCreatePdf={() => setPageToolsInitialTab('create')}
+            onOpenPageTools={() => setPageToolsInitialTab('merge')}
+            onDownloadBuildKit={handleDownloadBuildKit}
+            onOpenRecentHint={(entry) => {
+              if (entry.fileName === 'RJSP_Technical_Manual.pdf') {
+                handleOpenSample('manual');
+              } else if (entry.fileName === 'Quarterly_Engineering_Report.pdf') {
+                handleOpenSample('report');
+              } else {
+                handleTriggerOpenFile();
+              }
+            }}
+          />
+        ) : activeDoc.error ? (
+          <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
+            <AlertCircle className="mb-3 h-10 w-10 text-red-500" />
+            <h2 className="font-display text-base font-semibold">Unable to Open Document</h2>
+            <p className="mt-1 max-w-md text-xs text-slate-600 dark:text-[#9ca3af]">
+              {activeDoc.error}
+            </p>
+            <button
+              type="button"
+              onClick={() => closeTabImmediately(activeDoc.id)}
+              className="mt-4 rounded-lg bg-[var(--accent-color)] px-4 py-2 text-xs font-semibold text-white cursor-pointer"
+            >
+              Close Tab
+            </button>
+          </div>
+        ) : (
+          <main
+            ref={viewportRef}
+            onScroll={handleViewportScroll}
+            onWheel={handleWheel}
+            onClick={() => setSelectedAnnotationId(null)}
+            data-testid="pdf-viewport"
+            className="print-only-container relative flex-1 overflow-auto bg-[#e2e5eb] p-6 dark:bg-[#14161a]"
+          >
+            {/* Copy Selected Text Floating Pill */}
+            {selectionFloatingText && (
+              <div className="no-print sticky top-2 z-30 mx-auto mb-2 flex w-fit items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs shadow-lg dark:border-[#39404e] dark:bg-[#242831]">
+                <span className="max-w-[200px] truncate text-slate-600 dark:text-[#b4bac4]">
+                  {selectionFloatingText}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(selectionFloatingText);
+                    showNotice('Copied selected text');
+                  }}
+                  className="inline-flex items-center gap-1 rounded bg-[var(--accent-color)] px-2 py-0.5 text-[11px] font-semibold text-white cursor-pointer"
+                >
+                  <Copy className="h-3 w-3" />
+                  Copy
+                </button>
+              </div>
+            )}
+
+            <div className="mx-auto flex min-h-full w-fit flex-col items-center gap-5">
+              {activeProxy &&
+                pageRows.map((row, rIdx) => (
+                  <div key={`row-${rIdx}-${row.join('-')}`} className="flex items-start gap-5">
+                    {row.map((pageNum) => {
+                      const dim = activeDoc.pageDimensions[pageNum - 1] ?? {
+                        width: 612,
+                        height: 792,
+                      };
+                      return (
+                        <PdfPageView
+                          key={`${activeDoc.id}-p${pageNum}`}
+                          proxy={activeProxy}
+                          pageNumber={pageNum}
+                          baseWidth={dim.width}
+                          baseHeight={dim.height}
+                          zoom={activeDoc.zoom}
+                          rotation={activeDoc.pageRotations[pageNum] ?? 0}
+                          isWithinWindow={
+                            activeDoc.viewMode === 'single'
+                              ? pageNum === activeDoc.currentPage
+                              : visibleWindow.has(pageNum)
+                          }
+                          activeTool={activeTool}
+                          annotationColor={annotationColor}
+                          annotationOpacity={annotationOpacity}
+                          annotationStroke={annotationStroke}
+                          annotations={activeDoc.annotations.filter(
+                            (a) => a.pageNumber === pageNum
+                          )}
+                          selectedAnnotationId={selectedAnnotationId}
+                          searchQuery={showSearchBar ? searchQuery : ''}
+                          searchCaseSensitive={searchCaseSensitive}
+                          isSearchFocusPage={focusedSearchPage === pageNum}
+                          onSelectAnnotation={setSelectedAnnotationId}
+                          onAddAnnotation={(ann) => {
+                            setTabs((prev) =>
+                              prev.map((t) =>
+                                t.id === activeDoc.id
+                                  ? { ...t, dirty: true, annotations: [...t.annotations, ann] }
+                                  : t
+                              )
+                            );
+                          }}
+                          onUpdateAnnotation={(annId, patch) => {
+                            setTabs((prev) =>
+                              prev.map((t) =>
+                                t.id === activeDoc.id
+                                  ? {
+                                      ...t,
+                                      dirty: true,
+                                      annotations: t.annotations.map((a) =>
+                                        a.id === annId ? { ...a, ...patch } : a
+                                      ),
+                                    }
+                                  : t
+                              )
+                            );
+                          }}
+                          onDeleteAnnotation={(annId) => {
+                            setTabs((prev) =>
+                              prev.map((t) =>
+                                t.id === activeDoc.id
+                                  ? {
+                                      ...t,
+                                      dirty: true,
+                                      annotations: t.annotations.filter((a) => a.id !== annId),
+                                    }
+                                  : t
+                              )
+                            );
+                            if (selectedAnnotationId === annId) setSelectedAnnotationId(null);
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
+                ))}
+            </div>
+          </main>
+        )}
+
+        {/* Right Inspector Panel */}
+        {activeDoc && showRightPanel && !isFullScreen && !activeDoc.error && (
+          <RightInspector
+            doc={activeDoc}
+            selectedAnnotationId={selectedAnnotationId}
+            onSelectAnnotation={(ann) => {
+              setSelectedAnnotationId(ann.id);
+              goToPage(ann.pageNumber);
+            }}
+            onUpdateAnnotation={(annId, patch) => {
+              setTabs((prev) =>
+                prev.map((t) =>
+                  t.id === activeDoc.id
+                    ? {
+                        ...t,
+                        dirty: true,
+                        annotations: t.annotations.map((a) =>
+                          a.id === annId ? { ...a, ...patch } : a
+                        ),
+                      }
+                    : t
+                )
+              );
+            }}
+            onDeleteAnnotation={(annId) => {
+              setTabs((prev) =>
+                prev.map((t) =>
+                  t.id === activeDoc.id
+                    ? {
+                        ...t,
+                        dirty: true,
+                        annotations: t.annotations.filter((a) => a.id !== annId),
+                      }
+                    : t
+                )
+              );
+              if (selectedAnnotationId === annId) setSelectedAnnotationId(null);
+            }}
+            onExportPageImage={async (format) => {
+              if (!activeProxy) return;
+              try {
+                const blob = await exportPageAsImage(
+                  activeProxy,
+                  activeDoc.currentPage,
+                  format,
+                  activeDoc.pageRotations[activeDoc.currentPage] ?? 0
+                );
+                const outName = `${activeDoc.fileName.replace(/\.pdf$/i, '')}_page_${
+                  activeDoc.currentPage
+                }.${format}`;
+                triggerBrowserDownload(blob, outName);
+                showNotice(`Exported ${outName}`);
+              } catch (err: any) {
+                showNotice(err?.message || 'Image export failed.');
+              }
+            }}
+            onOpenPageTools={() => setPageToolsInitialTab('organize')}
+          />
+        )}
+      </div>
+
+      {/* Bottom Status Bar */}
+      {!isFullScreen && (
+        <footer
+          className="no-print flex h-7 shrink-0 items-center justify-between border-t border-slate-200 bg-slate-100 px-3 text-[11px] text-slate-600 dark:border-[#2d323d] dark:bg-[#1a1d23] dark:text-[#9097a5]"
+          data-testid="status-bar"
+        >
+          <div className="flex items-center gap-3 font-mono-tabular">
+            {activeDoc && !activeDoc.error ? (
+              <>
+                <span>
+                  Page {activeDoc.currentPage} of {activeDoc.pageCount}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>{Math.round(activeDoc.zoom * 100)}%</span>
+                <span aria-hidden="true">·</span>
+                <span className="capitalize">{activeDoc.viewMode.replace('-', ' ')}</span>
+                <span aria-hidden="true">·</span>
+                <span>{activeDoc.dirty ? 'Modified' : 'Ready'}</span>
+              </>
+            ) : (
+              <span>No document open · 100% Offline</span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-3">
+            {toastMsg && (
+              <span className="font-medium text-[var(--accent-color)]">{toastMsg}</span>
+            )}
+            <span className="hidden sm:inline">
+              Made by RJSP (Rodney Jan S. Parian)
+            </span>
+          </div>
+        </footer>
+      )}
+
+      {/* Drag & Drop Overlay */}
+      {dragOver && (
+        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-[#14161a]/80 backdrop-blur-xs">
+          <div className="rounded-2xl border-2 border-dashed border-[var(--accent-color)] bg-[#20232b] px-10 py-8 text-center text-white shadow-2xl">
+            <p className="font-display text-base font-semibold">Drop PDF to Open</p>
+            <p className="mt-1 text-xs text-slate-400">Processed 100% locally offline</p>
+          </div>
+        </div>
+      )}
+
+      {/* Modals */}
+      {pageToolsInitialTab && (
+        <PageToolsModal
+          activeDoc={activeDoc}
+          initialTab={pageToolsInitialTab}
+          onClose={() => setPageToolsInitialTab(null)}
+          onReplaceActiveDocBytes={async (newBytes, newFileName) => {
+            if (!activeDoc) return;
+            await openPdfFromBytes(newBytes, newFileName || activeDoc.fileName, {
+              filePath: activeDoc.filePath,
+              replaceTabId: activeDoc.id,
+            });
+            setTabs((prev) =>
+              prev.map((t) => (t.id === activeDoc.id ? { ...t, dirty: true } : t))
+            );
+          }}
+          onOpenNewDocBytes={async (bytes, fileName) => {
+            await openPdfFromBytes(bytes, fileName);
+          }}
+        />
+      )}
+
+      {showSettingsModal && (
+        <SettingsModal
+          settings={settings}
+          appVersion={desktopBridge.appVersion}
+          isDesktop={desktopBridge.isDesktop}
+          onUpdate={updateSettings}
+          onClose={() => setShowSettingsModal(false)}
+        />
+      )}
+
+      {passwordPrompt && (
+        <PasswordModal
+          fileName={passwordPrompt.fileName}
+          incorrect={passwordPrompt.incorrect}
+          onSubmit={(pw) =>
+            openPdfFromBytes(passwordPrompt.bytes, passwordPrompt.fileName, {
+              filePath: passwordPrompt.filePath,
+              password: pw,
+            })
+          }
+          onCancel={() => setPasswordPrompt(null)}
+        />
+      )}
+
+      {confirmCloseTabId && (
+        <ConfirmCloseModal
+          fileName={tabs.find((t) => t.id === confirmCloseTabId)?.fileName || 'Document'}
+          onSaveAndClose={async () => {
+            const target = tabs.find((t) => t.id === confirmCloseTabId);
+            if (target) await saveDocument(target, false);
+            closeTabImmediately(confirmCloseTabId);
+            setConfirmCloseTabId(null);
+          }}
+          onDiscardAndClose={() => {
+            closeTabImmediately(confirmCloseTabId);
+            setConfirmCloseTabId(null);
+          }}
+          onCancel={() => setConfirmCloseTabId(null)}
+        />
+      )}
+    </div>
+  );
+}

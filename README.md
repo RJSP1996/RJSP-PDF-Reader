@@ -1,11 +1,24 @@
-<div align="center">
+# RJSP PDF Reader
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+**Version:** 1.0.0  
+**Made by:** RJSP (Rodney Jan S. Parian)
 
-  <h1>Built with AI Studio</h2>
+RJSP PDF Reader is a fast, lightweight, 100% offline Windows desktop PDF reader, annotator, and document toolkit built around **one shared UI implementation** across both the Web UI Preview and the native Windows desktop executable.
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+## Key Highlights
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+- **100% Offline Execution**: Zero internet calls, zero remote fonts, zero cloud uploads, zero telemetry, zero ads.
+- **Identical Web Preview & Native Desktop UI**: Single React + TypeScript + Tailwind codebase rendered natively inside an isolated Windows Electron frame with custom native minimize, maximize/restore, and close controls.
+- **Fast Virtualized PDF Engine**: Local `pdfjs-dist` worker rendering with cancellation tokens, lazy page bitmap cleanup, selectable text layer, and high-DPI scaling.
+- **Built-In PDF Editor & Toolkit**: Local `pdf-lib` engine for saving annotations directly inside PDFs, merging, splitting, extracting, reordering, rotating, compressing, exporting PNG/JPEG pages, and creating PDFs from local files.
+- **Dual Windows Distribution**:
+  - **Offline Windows Installer (`RJSP-PDF-Reader-Setup-1.0.0-x64.exe`)**
+  - **Portable Edition (`RJSP-PDF-Reader-Portable-1.0.0-x64.exe`)**
 
-</div>
+## Building the Windows Installer & Portable EXE
+
+1. Extract `RJSP-PDF-Reader-Build-Kit-v1.0.0.zip`.
+2. Double-click `build-kit\build-windows.bat` (or run `powershell -ExecutionPolicy Bypass -File build-kit\build-windows.ps1`).
+3. Collect the compiled executables in `release\`:
+   - `RJSP-PDF-Reader-Setup-1.0.0-x64.exe`
+   - `RJSP-PDF-Reader-Portable-1.0.0-x64.exe`
