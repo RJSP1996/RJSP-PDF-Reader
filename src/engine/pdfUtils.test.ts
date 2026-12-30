@@ -4,10 +4,13 @@ import {
   buildPageRows,
   clampWindowBounds,
   clampZoom,
+  computeBoundingRect,
   computeFitScale,
   computeVisiblePageWindow,
+  exportAnnotationsToMarkdown,
   formatFileSize,
   hexToRgbNorm,
+  mergeLineRects,
   parsePageRange,
   searchPagesText,
   stepZoom,
@@ -88,4 +91,58 @@ test('clampWindowBounds keeps desktop window inside active monitor work area', (
     { x: 0, y: 0, width: 1920, height: 1040 }
   );
   assert.deepEqual(clamped, { x: 640, y: 0, width: 1280, height: 800 });
+});
+
+test('mergeLineRects merges adjacent fragments on the same line and keeps separate lines distinct', () => {
+  const merged = mergeLineRects([
+    { x: 0.1, y: 0.2, width: 0.15, height: 0.02 },
+    { x: 0.255, y: 0.201, width: 0.2, height: 0.02 },
+    { x: 0.1, y: 0.24, width: 0.3, height: 0.02 },
+  ]);
+  assert.equal(merged.length, 2);
+  assert.ok(Math.abs(merged[0].width - 0.355) < 1e-6);
+  const bounds = computeBoundingRect(merged);
+  assert.ok(Math.abs(bounds.x - 0.1) < 1e-6);
+  assert.ok(Math.abs(bounds.height - 0.06) < 1e-6);
+});
+
+test('exportAnnotationsToMarkdown formats grouped page annotations cleanly', () => {
+  const md = exportAnnotationsToMarkdown('Contract.pdf', 3, [
+    {
+      id: 'a2',
+      pageNumber: 3,
+      type: 'stamp',
+      color: '#10b981',
+      opacity: 0.9,
+      strokeWidth: 2,
+      x: 0.2,
+      y: 0.2,
+      width: 0.2,
+      height: 0.08,
+      stampLabel: 'APPROVED',
+      stampSubtext: 'Dec 30, 2026',
+      author: 'RJSP',
+      createdAt: '2026-12-30T00:00:00.000Z',
+    },
+    {
+      id: 'a1',
+      pageNumber: 1,
+      type: 'note',
+      color: '#facc15',
+      opacity: 0.9,
+      strokeWidth: 2,
+      x: 0.1,
+      y: 0.1,
+      width: 0.03,
+      height: 0.03,
+      text: 'Verify section 4',
+      author: 'RJSP',
+      createdAt: '2026-12-30T00:00:00.000Z',
+    },
+  ]);
+  assert.ok(md.includes('# Annotation Summary: Contract.pdf'));
+  assert.ok(md.includes('## Page 1'));
+  assert.ok(md.includes('**[NOTE]** Verify section 4'));
+  assert.ok(md.includes('## Page 3'));
+  assert.ok(md.includes('**[STAMP: APPROVED (Dec 30, 2026)]**'));
 });

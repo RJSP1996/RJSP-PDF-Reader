@@ -2,11 +2,13 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import {
   Bookmark,
+  Check,
   Download,
   FileText,
   FolderTree,
   Grid,
   Paperclip,
+  Pencil,
   Plus,
   Trash2,
 } from 'lucide-react';
@@ -140,6 +142,7 @@ interface LeftSidebarProps {
   onChangeTab: (tab: SidebarTab) => void;
   onSelectPage: (page: number) => void;
   onAddBookmark: () => void;
+  onRenameBookmark: (id: string, label: string) => void;
   onDeleteBookmark: (id: string) => void;
 }
 
@@ -151,8 +154,21 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   onChangeTab,
   onSelectPage,
   onAddBookmark,
+  onRenameBookmark,
   onDeleteBookmark,
 }) => {
+  const [editingBmId, setEditingBmId] = useState<string | null>(null);
+  const [editingBmLabel, setEditingBmLabel] = useState('');
+
+  const commitBookmarkRename = () => {
+    if (!editingBmId) return;
+    const trimmed = editingBmLabel.trim();
+    if (trimmed) {
+      onRenameBookmark(editingBmId, trimmed);
+    }
+    setEditingBmId(null);
+    setEditingBmLabel('');
+  };
   const renderOutlineNodes = (nodes: PdfOutlineNode[], depth = 0) =>
     nodes.map((node) => (
       <div key={node.id}>
@@ -269,32 +285,87 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               </p>
             ) : (
               <div className="space-y-1">
-                {doc.bookmarks.map((bm) => (
-                  <div
-                    key={bm.id}
-                    className="flex items-center justify-between gap-1 rounded-md px-2 py-1.5 text-xs hover:bg-slate-200/70 dark:hover:bg-[#2a2f3a]"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => onSelectPage(bm.pageNumber)}
-                      className="flex min-w-0 flex-1 items-center gap-2 text-left text-slate-800 dark:text-[#e2e5ea] cursor-pointer"
+                {doc.bookmarks.map((bm) => {
+                  const isEditing = editingBmId === bm.id;
+                  return (
+                    <div
+                      key={bm.id}
+                      className="flex items-center justify-between gap-1 rounded-md px-2 py-1.5 text-xs hover:bg-slate-200/70 dark:hover:bg-[#2a2f3a]"
                     >
-                      <Bookmark className="h-3.5 w-3.5 shrink-0 text-[var(--accent-color)]" />
-                      <span className="truncate">{bm.label}</span>
-                      <span className="ml-auto shrink-0 font-mono-tabular text-[11px] text-slate-400">
-                        p.{bm.pageNumber}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onDeleteBookmark(bm.id)}
-                      aria-label={`Remove bookmark ${bm.label}`}
-                      className="rounded p-1 text-slate-400 hover:bg-red-500/15 hover:text-red-500 cursor-pointer"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                    </button>
-                  </div>
-                ))}
+                      {isEditing ? (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            commitBookmarkRename();
+                          }}
+                          className="flex min-w-0 flex-1 items-center gap-1"
+                        >
+                          <input
+                            type="text"
+                            autoFocus
+                            value={editingBmLabel}
+                            onChange={(e) => setEditingBmLabel(e.target.value)}
+                            onBlur={commitBookmarkRename}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') {
+                                setEditingBmId(null);
+                                setEditingBmLabel('');
+                              }
+                            }}
+                            aria-label="Bookmark label"
+                            className="h-6 min-w-0 flex-1 rounded border border-[var(--accent-color)] bg-white px-1.5 text-xs text-slate-900 focus:outline-none dark:bg-[#17191e] dark:text-[#eef0f3]"
+                          />
+                          <button
+                            type="submit"
+                            aria-label="Save bookmark name"
+                            className="rounded p-1 text-emerald-500 hover:bg-emerald-500/15 cursor-pointer"
+                          >
+                            <Check className="h-3 w-3" />
+                          </button>
+                        </form>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => onSelectPage(bm.pageNumber)}
+                            onDoubleClick={() => {
+                              setEditingBmId(bm.id);
+                              setEditingBmLabel(bm.label);
+                            }}
+                            title="Click to jump · Double-click to rename"
+                            className="flex min-w-0 flex-1 items-center gap-2 text-left text-slate-800 dark:text-[#e2e5ea] cursor-pointer"
+                          >
+                            <Bookmark className="h-3.5 w-3.5 shrink-0 text-[var(--accent-color)]" />
+                            <span className="truncate">{bm.label}</span>
+                            <span className="ml-auto shrink-0 font-mono-tabular text-[11px] text-slate-400">
+                              p.{bm.pageNumber}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingBmId(bm.id);
+                              setEditingBmLabel(bm.label);
+                            }}
+                            aria-label={`Rename bookmark ${bm.label}`}
+                            title="Rename bookmark"
+                            className="rounded p-1 text-slate-400 hover:bg-slate-300/60 hover:text-slate-800 dark:hover:bg-[#353b48] dark:hover:text-white cursor-pointer"
+                          >
+                            <Pencil className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteBookmark(bm.id)}
+                            aria-label={`Remove bookmark ${bm.label}`}
+                            className="rounded p-1 text-slate-400 hover:bg-red-500/15 hover:text-red-500 cursor-pointer"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>

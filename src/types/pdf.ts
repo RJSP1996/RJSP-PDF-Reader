@@ -19,6 +19,8 @@ export type AnnotationTool =
   | 'circle'
   | 'arrow'
   | 'line'
+  | 'stamp'
+  | 'redact'
   | 'signature';
 
 export type PageFilterMode = 'none' | 'invert' | 'sepia';
@@ -28,6 +30,13 @@ export type AccentColorId = 'coral' | 'cobalt' | 'emerald' | 'amber' | 'slate';
 export interface PdfPoint {
   x: number; // Normalized 0..1 relative to page width
   y: number; // Normalized 0..1 relative to page height (top-down)
+}
+
+export interface PdfRect {
+  x: number; // Normalized 0..1
+  y: number; // Normalized 0..1
+  width: number; // Normalized 0..1
+  height: number; // Normalized 0..1
 }
 
 export interface PdfAnnotation {
@@ -41,11 +50,29 @@ export interface PdfAnnotation {
   y: number; // Normalized 0..1
   width: number; // Normalized 0..1
   height: number; // Normalized 0..1
+  rects?: PdfRect[]; // Multi-line normalized rects for text-snapped markup
   points?: PdfPoint[]; // For freehand, line, arrow
   text?: string; // For note, text comment
+  stampLabel?: string; // For rubber stamp (e.g. APPROVED, CONFIDENTIAL)
+  stampSubtext?: string; // Optional date/author line on rubber stamp
   imageDataUrl?: string; // For signature PNG stamp
   author: string;
   createdAt: string;
+}
+
+export type PdfFormFieldType = 'text' | 'checkbox' | 'radio' | 'select';
+
+export interface PdfFormField {
+  id: string;
+  pageNumber: number; // 1-indexed
+  fieldName: string;
+  fieldType: PdfFormFieldType;
+  rect: PdfRect; // Normalized 0..1 top-down
+  value: string | boolean;
+  options?: string[];
+  exportValue?: string;
+  multiline?: boolean;
+  readOnly?: boolean;
 }
 
 export interface PdfOutlineNode {
@@ -105,6 +132,8 @@ export interface OpenDocumentTab {
   pageRotations: Record<number, number>; // 1-indexed page -> 0 | 90 | 180 | 270
   annotations: PdfAnnotation[];
   bookmarks: UserBookmark[];
+  formFields: PdfFormField[];
+  formValues: Record<string, string | boolean>;
   outline: PdfOutlineNode[];
   attachments: PdfAttachmentItem[];
   metadata: PdfDocumentMetadata;

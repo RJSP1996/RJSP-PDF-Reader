@@ -1,15 +1,19 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import type { PDFDocumentProxy } from 'pdfjs-dist';
 import {
-  ArrowDown,
-  ArrowUp,
+  ArrowLeft,
+  ArrowRight,
   Check,
   FilePlus2,
   FolderPlus,
+  GripVertical,
   KeyRound,
   Layers,
   Minimize2,
   RotateCw,
   Scissors,
+  ShieldCheck,
+  Stamp,
   Trash2,
   X,
 } from 'lucide-react';
@@ -24,12 +28,16 @@ import type {
 } from '../types/pdf';
 import { formatFileSize, parsePageRange } from '../engine/pdfUtils';
 import {
+  applyWatermarkAndHeaders,
   compressPdfBytes,
   createPdfFromLocalFiles,
   extractPagesAsPdf,
   mergePdfBuffers,
   rebuildPdfWithOrder,
+  sanitizeAndFlattenPdf,
+  savePdfWithEdits,
 } from '../engine/pdfEditorService';
+import { renderRedactedPagesToPng } from '../engine/pdfDocumentService';
 import { desktopBridge } from '../services/desktopBridge';
 
 // ---------------------------------------------------------------------------
@@ -37,7 +45,8 @@ import { desktopBridge } from '../services/desktopBridge';
 // ---------------------------------------------------------------------------
 interface PageToolsModalProps {
   activeDoc: OpenDocumentTab | null;
-  initialTab?: 'organize' | 'merge' | 'split' | 'create';
+  proxy?: PDFDocumentProxy | null;
+  initialTab?: 'organize' | 'merge' | 'split' | 'create' | 'watermark' | 'privacy';
   onClose: () => void;
   onReplaceActiveDocBytes: (newBytes: Uint8Array, newFileName?: string) => Promise<void>;
   onOpenNewDocBytes: (bytes: Uint8Array, fileName: string) => Promise<void>;
@@ -48,15 +57,90 @@ interface PageOrderItem {
   rotationDelta: number;
 }
 
+const OrganizeThumbCanvas: React.FC<{
+  proxy: PDFDocumentProxy | null | undefined;
+  pageNumber: number;
+  rotationDelta: number;
+}> = ({ proxy, pageNumber, rotationDelta }) => {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    if (!proxy) return;
+    let cancelled = false;
+    let task: any = null;
+
+    (async () => {
+      try {
+        const page = await proxy.getPage(pageNumber);
+        if (cancelled || !canvasRef.current) return;
+        const totalRot = (page.rotate + rotationDelta) % 360;
+        const baseVp = page.getViewport({ scale: 1, rotation: totalRot });
+        const scale = 150 / Math.max(1, baseVp.width);
+        const vp = page.getViewport({ scale, rotation: totalRot });
+
+        const canvas = canvasRef.current;
+        canvas.width = Math.max(1, Math.floor(vp.width));
+        canvas.height = Math.max(1, Math.floor(vp.height));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        task = page.render({ canvas, canvasContext: ctx, viewport: vp });
+        await task.promise;
+        if (!cancelled) setReady(true);
+      } catch {
+        // Ignore cancelled thumbnail renders
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      try {
+        task?.cancel();
+      } catch {
+        // Ignore
+      }
+    };
+  }, [proxy, pageNumber, rotationDelta]);
+
+  return (
+    <div className="relative flex h-28 w-full items-center justify-center overflow-hidden rounded border border-slate-200 bg-white dark:border-[#373d4a]">
+      <canvas
+        ref={canvasRef}
+        className={`max-h-full max-w-full object-contain transition-opacity duration-150 ${
+          ready ? 'opacity-100' : 'opacity-20'
+        }`}
+      />
+      {!ready && (
+        <span className="absolute font-mono-tabular text-[11px] text-slate-400">
+          p.{pageNumber}
+        </span>
+      )}
+    </div>
+  );
+};
+
 export const PageToolsModal: React.FC<PageToolsModalProps> = ({
   activeDoc,
+  proxy,
   initialTab = 'organize',
   onClose,
   onReplaceActiveDocBytes,
   onOpenNewDocBytes,
 }) => {
-  const [tab, setTab] = useState<'organize' | 'merge' | 'split' | 'create'>(
-    activeDoc ? initialTab : initialTab === 'organize' || initialTab === 'split' ? 'merge' : initialTab
+  const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+  const [tab, setTab] = useState<'organize' | 'merge' | 'split' | 'create' | 'watermark' | 'privacy'>(
+    activeDoc
+      ? initialTab
+      : initialTab === 'organize' ||
+        initialTab === 'split' ||
+        initialTab === 'watermark' ||
+        initialTab === 'privacy'
+      ? 'merge'
+      : initialTab
   );
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -85,6 +169,28 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
   const [sourceFiles, setSourceFiles] = useState<
     Array<{ name: string; type: string; bytes: Uint8Array }>
   >([]);
+
+  // Watermark, Header/Footer & Page Numbering state
+  const [watermarkText, setWatermarkText] = useState('CONFIDENTIAL');
+  const [watermarkColor, setWatermarkColor] = useState('#64748b');
+  const [watermarkOpacity, setWatermarkOpacity] = useState(0.22);
+  const [watermarkSize, setWatermarkSize] = useState(52);
+  const [watermarkAngle, setWatermarkAngle] = useState(45);
+  const [headerText, setHeaderText] = useState('');
+  const [footerText, setFooterText] = useState('');
+  const [headerFooterAlign, setHeaderFooterAlign] = useState<'left' | 'center' | 'right'>('center');
+  const [addPageNumbers, setAddPageNumbers] = useState(true);
+  const [pageNumberFormat, setPageNumberFormat] = useState<'page-of' | 'slash' | 'number'>('page-of');
+  const [pageNumberPosition, setPageNumberPosition] = useState<
+    'bottom-center' | 'bottom-right' | 'top-right'
+  >('bottom-center');
+  const [wmRangeInput, setWmRangeInput] = useState('');
+
+  // Privacy, Redaction & Flattening state
+  const [applyRedactions, setApplyRedactions] = useState(true);
+  const [flattenAnnotationsAndForms, setFlattenAnnotationsAndForms] = useState(true);
+  const [scrubMetadata, setScrubMetadata] = useState(true);
+  const [removeAttachments, setRemoveAttachments] = useState(true);
 
   const handleApplyOrganize = async () => {
     if (!activeDoc || pageOrder.length === 0) return;
@@ -200,6 +306,99 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
     }
   };
 
+  const handleApplyWatermarkAndHeaders = async () => {
+    if (!activeDoc) return;
+    if (!watermarkText.trim() && !headerText.trim() && !footerText.trim() && !addPageNumbers) {
+      setErrorMsg('Enter watermark, header/footer text, or enable page numbering.');
+      return;
+    }
+    setBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const targetPages = wmRangeInput.trim()
+        ? parsePageRange(wmRangeInput, activeDoc.pageCount)
+        : undefined;
+      if (wmRangeInput.trim() && (!targetPages || targetPages.length === 0)) {
+        throw new Error('Enter a valid target page range (e.g. 1-3, 5) or leave blank for all.');
+      }
+      const updated = await applyWatermarkAndHeaders(activeDoc.bytes, {
+        watermarkText,
+        watermarkColor,
+        watermarkOpacity,
+        watermarkSize,
+        watermarkAngle,
+        headerText,
+        footerText,
+        headerFooterAlign,
+        addPageNumbers,
+        pageNumberFormat,
+        pageNumberPosition,
+        targetPages,
+      });
+      await onReplaceActiveDocBytes(updated);
+      setStatusMsg(
+        `Applied stamps/headers to ${
+          targetPages ? `${targetPages.length} selected page(s)` : 'all pages'
+        }.`
+      );
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to apply watermark or headers.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRunSanitize = async (mode: 'replace' | 'export') => {
+    if (!activeDoc) return;
+    if (!applyRedactions && !flattenAnnotationsAndForms && !scrubMetadata && !removeAttachments) {
+      setErrorMsg('Select at least one privacy or flattening action.');
+      return;
+    }
+    setBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      let rasterizedRedactedPages: Record<number, Uint8Array> | undefined;
+      const hasRedactions = activeDoc.annotations.some((a) => a.type === 'redact');
+      if (applyRedactions && hasRedactions) {
+        const preSaved = await savePdfWithEdits(activeDoc.bytes, {
+          annotations: activeDoc.annotations,
+          bookmarks: [],
+          pageRotations: activeDoc.pageRotations,
+          formValues: activeDoc.formValues,
+          compress: false,
+        });
+        rasterizedRedactedPages = await renderRedactedPagesToPng(preSaved, activeDoc.annotations, 2);
+      }
+      const cleaned = await sanitizeAndFlattenPdf(activeDoc.bytes, {
+        annotations: activeDoc.annotations,
+        pageRotations: activeDoc.pageRotations,
+        formValues: activeDoc.formValues,
+        applyRedactions,
+        flattenAnnotationsAndForms,
+        scrubMetadata,
+        removeAttachments,
+        rasterizedRedactedPages,
+      });
+
+      if (mode === 'export') {
+        const outName = activeDoc.fileName.replace(/\.pdf$/i, '') + '_sanitized.pdf';
+        const res = await desktopBridge.savePdfDialog(outName, cleaned);
+        if (res.saved) {
+          setStatusMsg(`Exported sanitized PDF to ${res.fileName || outName}.`);
+        }
+      } else {
+        await onReplaceActiveDocBytes(cleaned);
+        setStatusMsg('Sanitized active document locally.');
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to sanitize PDF.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]"
@@ -207,7 +406,11 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
       aria-modal="true"
       aria-label="PDF Page and File Toolkit"
     >
-      <div className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-900 shadow-2xl dark:border-[#343a47] dark:bg-[#20232b] dark:text-[#eef0f3]">
+      <div
+        className={`flex max-h-[88vh] w-full flex-col overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-900 shadow-2xl dark:border-[#343a47] dark:bg-[#20232b] dark:text-[#eef0f3] ${
+          tab === 'organize' ? 'max-w-3xl' : 'max-w-2xl'
+        }`}
+      >
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-[#2e333e]">
           <h2 className="font-display text-sm font-semibold">PDF Page & File Toolkit</h2>
           <button
@@ -221,11 +424,13 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
         </div>
 
         {/* Mode Tabs */}
-        <div className="flex gap-1 border-b border-slate-200 bg-slate-50 px-4 py-2 dark:border-[#2e333e] dark:bg-[#191c22]">
+        <div className="flex flex-wrap gap-1 border-b border-slate-200 bg-slate-50 px-4 py-2 dark:border-[#2e333e] dark:bg-[#191c22]">
           {(
             [
               { id: 'organize', label: 'Organize & Compress', icon: Layers, needsDoc: true },
               { id: 'split', label: 'Split & Extract', icon: Scissors, needsDoc: true },
+              { id: 'watermark', label: 'Watermark & Page #', icon: Stamp, needsDoc: true },
+              { id: 'privacy', label: 'Sanitize & Redact', icon: ShieldCheck, needsDoc: true },
               { id: 'merge', label: 'Merge PDFs', icon: FolderPlus, needsDoc: false },
               { id: 'create', label: 'Create from Files', icon: FilePlus2, needsDoc: false },
             ] as const
@@ -272,7 +477,8 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-slate-600 dark:text-[#a2a9b5]">
-                  Reorder, rotate, or delete pages in <strong className="text-slate-900 dark:text-white">{activeDoc.fileName}</strong>.
+                  Drag cards to reorder, rotate, or delete pages in{' '}
+                  <strong className="text-slate-900 dark:text-white">{activeDoc.fileName}</strong>.
                 </p>
                 <button
                   type="button"
@@ -285,75 +491,146 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
                 </button>
               </div>
 
-              <div className="max-h-64 divide-y divide-slate-200 overflow-y-auto rounded-lg border border-slate-200 dark:divide-[#2d323d] dark:border-[#323744]">
-                {pageOrder.map((item, idx) => (
-                  <div
-                    key={`${item.pageNumber}-${idx}`}
-                    className="flex items-center justify-between px-3 py-2"
-                  >
-                    <span className="font-mono-tabular">
-                      Original Page {item.pageNumber}{' '}
-                      {item.rotationDelta !== 0 && (
-                        <span className="text-[var(--accent-color)]">(+{item.rotationDelta}°)</span>
-                      )}
-                    </span>
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        disabled={idx === 0}
-                        aria-label={`Move page ${item.pageNumber} up`}
-                        onClick={() => {
+              <div
+                className="grid max-h-[48vh] grid-cols-2 gap-3 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50/70 p-3 sm:grid-cols-3 md:grid-cols-4 dark:border-[#323744] dark:bg-[#17191e]"
+                data-testid="organize-thumbnail-grid"
+              >
+                {pageOrder.map((item, idx) => {
+                  const isDragging = dragIndex === idx;
+                  const isTarget = dragOverIndex === idx && dragIndex !== idx;
+                  return (
+                    <div
+                      key={`${item.pageNumber}-${idx}`}
+                      draggable
+                      onDragStart={(e) => {
+                        setDragIndex(idx);
+                        e.dataTransfer.effectAllowed = 'move';
+                        e.dataTransfer.setData('text/plain', String(idx));
+                      }}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = 'move';
+                        if (dragOverIndex !== idx) setDragOverIndex(idx);
+                      }}
+                      onDragLeave={() => {
+                        if (dragOverIndex === idx) setDragOverIndex(null);
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        const from =
+                          dragIndex ?? Number.parseInt(e.dataTransfer.getData('text/plain'), 10);
+                        if (Number.isFinite(from) && from >= 0 && from < pageOrder.length && from !== idx) {
                           const copy = [...pageOrder];
-                          [copy[idx - 1], copy[idx]] = [copy[idx], copy[idx - 1]];
+                          const [moved] = copy.splice(from, 1);
+                          copy.splice(idx, 0, moved);
                           setPageOrder(copy);
-                        }}
-                        className="rounded p-1 hover:bg-slate-200 disabled:opacity-30 dark:hover:bg-[#2d323e] cursor-pointer"
-                      >
-                        <ArrowUp className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={idx === pageOrder.length - 1}
-                        aria-label={`Move page ${item.pageNumber} down`}
-                        onClick={() => {
-                          const copy = [...pageOrder];
-                          [copy[idx + 1], copy[idx]] = [copy[idx], copy[idx + 1]];
-                          setPageOrder(copy);
-                        }}
-                        className="rounded p-1 hover:bg-slate-200 disabled:opacity-30 dark:hover:bg-[#2d323e] cursor-pointer"
-                      >
-                        <ArrowDown className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`Rotate page ${item.pageNumber}`}
-                        onClick={() => {
-                          const copy = [...pageOrder];
-                          copy[idx] = {
-                            ...copy[idx],
-                            rotationDelta: (copy[idx].rotationDelta + 90) % 360,
-                          };
-                          setPageOrder(copy);
-                        }}
-                        className="rounded p-1 hover:bg-slate-200 dark:hover:bg-[#2d323e] cursor-pointer"
-                      >
-                        <RotateCw className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={pageOrder.length <= 1}
-                        aria-label={`Delete page ${item.pageNumber}`}
-                        onClick={() => setPageOrder(pageOrder.filter((_, i) => i !== idx))}
-                        className="rounded p-1 text-red-500 hover:bg-red-500/15 disabled:opacity-30 cursor-pointer"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                        }
+                        setDragIndex(null);
+                        setDragOverIndex(null);
+                      }}
+                      onDragEnd={() => {
+                        setDragIndex(null);
+                        setDragOverIndex(null);
+                      }}
+                      className={`group flex flex-col gap-2 rounded-lg border bg-white p-2 transition-all cursor-grab active:cursor-grabbing dark:bg-[#222630] ${
+                        isTarget
+                          ? 'border-[var(--accent-color)] ring-2 ring-[var(--accent-color)]/45 scale-[1.02]'
+                          : isDragging
+                          ? 'opacity-45 border-slate-300 dark:border-[#3b4150]'
+                          : 'border-slate-200 hover:border-slate-300 dark:border-[#323744] dark:hover:border-[#464d5e]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between text-[11px] font-mono-tabular">
+                        <span className="inline-flex items-center gap-1 font-semibold text-slate-800 dark:text-[#eef0f3]">
+                          <GripVertical className="h-3 w-3 text-slate-400" />
+                          #{idx + 1}
+                        </span>
+                        <span className="text-[10px] text-slate-500 dark:text-[#8f96a3]">
+                          Orig p.{item.pageNumber}
+                          {item.rotationDelta !== 0 && (
+                            <span className="ml-1 text-[var(--accent-color)]">
+                              +{item.rotationDelta}°
+                            </span>
+                          )}
+                        </span>
+                      </div>
+
+                      <OrganizeThumbCanvas
+                        proxy={proxy}
+                        pageNumber={item.pageNumber}
+                        rotationDelta={(activeDoc.pageRotations[item.pageNumber] ?? 0) + item.rotationDelta}
+                      />
+
+                      <div className="flex items-center justify-between gap-0.5 pt-0.5">
+                        <div className="flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            aria-label={`Move page ${item.pageNumber} earlier`}
+                            title="Move Earlier"
+                            onClick={() => {
+                              const copy = [...pageOrder];
+                              [copy[idx - 1], copy[idx]] = [copy[idx], copy[idx - 1]];
+                              setPageOrder(copy);
+                            }}
+                            className="rounded p-1 hover:bg-slate-200 disabled:opacity-30 dark:hover:bg-[#2d323e] cursor-pointer"
+                          >
+                            <ArrowLeft className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === pageOrder.length - 1}
+                            aria-label={`Move page ${item.pageNumber} later`}
+                            title="Move Later"
+                            onClick={() => {
+                              const copy = [...pageOrder];
+                              [copy[idx + 1], copy[idx]] = [copy[idx], copy[idx + 1]];
+                              setPageOrder(copy);
+                            }}
+                            className="rounded p-1 hover:bg-slate-200 disabled:opacity-30 dark:hover:bg-[#2d323e] cursor-pointer"
+                          >
+                            <ArrowRight className="h-3 w-3" />
+                          </button>
+                        </div>
+
+                        <div className="flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            aria-label={`Rotate page ${item.pageNumber}`}
+                            title="Rotate 90°"
+                            onClick={() => {
+                              const copy = [...pageOrder];
+                              copy[idx] = {
+                                ...copy[idx],
+                                rotationDelta: (copy[idx].rotationDelta + 90) % 360,
+                              };
+                              setPageOrder(copy);
+                            }}
+                            className="rounded p-1 hover:bg-slate-200 dark:hover:bg-[#2d323e] cursor-pointer"
+                          >
+                            <RotateCw className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={pageOrder.length <= 1}
+                            aria-label={`Delete page ${item.pageNumber}`}
+                            title="Remove Page"
+                            onClick={() => setPageOrder(pageOrder.filter((_, i) => i !== idx))}
+                            className="rounded p-1 text-red-500 hover:bg-red-500/15 disabled:opacity-30 cursor-pointer"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
 
-              <div className="flex justify-end">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] text-slate-500 dark:text-[#8f96a3]">
+                  {pageOrder.length} page{pageOrder.length === 1 ? '' : 's'} queued
+                </span>
                 <button
                   type="button"
                   disabled={busy}
@@ -524,6 +801,351 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
                   className="rounded-lg bg-[var(--accent-color)] px-4 py-2 font-semibold text-white hover:brightness-110 disabled:opacity-40 cursor-pointer"
                 >
                   Build & Open PDF
+                </button>
+              </div>
+            </div>
+          )}
+
+          {tab === 'watermark' && activeDoc && (
+            <div className="space-y-4" data-testid="watermark-panel">
+              <p className="text-slate-600 dark:text-[#a2a9b5]">
+                Stamp diagonal watermarks, running headers/footers, and automatic page numbers into{' '}
+                <strong className="text-slate-900 dark:text-white">{activeDoc.fileName}</strong>.
+              </p>
+
+              {/* Diagonal Watermark Section */}
+              <div className="space-y-3 rounded-lg border border-slate-200 p-3.5 dark:border-[#2e3440]">
+                <div className="font-semibold text-slate-800 dark:text-white">
+                  Diagonal Watermark
+                </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-500 dark:text-[#9ca3af]">
+                      Watermark Text (leave empty to skip)
+                    </span>
+                    <input
+                      type="text"
+                      value={watermarkText}
+                      onChange={(e) => setWatermarkText(e.target.value)}
+                      placeholder="e.g. CONFIDENTIAL"
+                      className="h-8 w-full rounded border border-slate-300 bg-white px-2.5 text-xs dark:border-[#39404e] dark:bg-[#17191e]"
+                    />
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="space-y-1">
+                      <span className="text-[11px] text-slate-500 dark:text-[#9ca3af]">Color</span>
+                      <input
+                        type="color"
+                        value={watermarkColor}
+                        onChange={(e) => setWatermarkColor(e.target.value)}
+                        className="h-8 w-full cursor-pointer rounded border border-slate-300 bg-transparent p-0.5 dark:border-[#39404e]"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[11px] text-slate-500 dark:text-[#9ca3af]">
+                        Angle ({watermarkAngle}°)
+                      </span>
+                      <input
+                        type="number"
+                        min={-90}
+                        max={90}
+                        value={watermarkAngle}
+                        onChange={(e) =>
+                          setWatermarkAngle(Math.min(90, Math.max(-90, Number(e.target.value) || 0)))
+                        }
+                        className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-mono-tabular text-xs dark:border-[#39404e] dark:bg-[#17191e]"
+                      />
+                    </label>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-500 dark:text-[#9ca3af]">
+                      Opacity ({Math.round(watermarkOpacity * 100)}%)
+                    </span>
+                    <input
+                      type="range"
+                      min={0.05}
+                      max={0.8}
+                      step={0.05}
+                      value={watermarkOpacity}
+                      onChange={(e) => setWatermarkOpacity(Number(e.target.value))}
+                      className="w-full accent-[var(--accent-color)]"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-500 dark:text-[#9ca3af]">
+                      Font Size ({watermarkSize} pt)
+                    </span>
+                    <input
+                      type="range"
+                      min={20}
+                      max={96}
+                      step={4}
+                      value={watermarkSize}
+                      onChange={(e) => setWatermarkSize(Number(e.target.value))}
+                      className="w-full accent-[var(--accent-color)]"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {/* Header, Footer & Page Numbers */}
+              <div className="space-y-3 rounded-lg border border-slate-200 p-3.5 dark:border-[#2e3440]">
+                <div className="font-semibold text-slate-800 dark:text-white">
+                  Headers, Footers & Page Numbers
+                </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-500 dark:text-[#9ca3af]">
+                      Header Text
+                    </span>
+                    <input
+                      type="text"
+                      value={headerText}
+                      onChange={(e) => setHeaderText(e.target.value)}
+                      placeholder="Optional top header"
+                      className="h-8 w-full rounded border border-slate-300 bg-white px-2.5 text-xs dark:border-[#39404e] dark:bg-[#17191e]"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-500 dark:text-[#9ca3af]">
+                      Footer Text
+                    </span>
+                    <input
+                      type="text"
+                      value={footerText}
+                      onChange={(e) => setFooterText(e.target.value)}
+                      placeholder="Optional bottom footer"
+                      className="h-8 w-full rounded border border-slate-300 bg-white px-2.5 text-xs dark:border-[#39404e] dark:bg-[#17191e]"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-500 dark:text-[#9ca3af]">
+                      Header/Footer Align
+                    </span>
+                    <select
+                      value={headerFooterAlign}
+                      onChange={(e) => setHeaderFooterAlign(e.target.value as any)}
+                      className="h-8 w-full rounded border border-slate-300 bg-white px-2 text-xs dark:border-[#39404e] dark:bg-[#17191e]"
+                    >
+                      <option value="left">Left</option>
+                      <option value="center">Center</option>
+                      <option value="right">Right</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-3">
+                  <label className="flex h-8 cursor-pointer items-center gap-2 font-medium">
+                    <input
+                      type="checkbox"
+                      checked={addPageNumbers}
+                      onChange={(e) => setAddPageNumbers(e.target.checked)}
+                      className="accent-[var(--accent-color)]"
+                    />
+                    Add Page Numbers
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-500 dark:text-[#9ca3af]">Format</span>
+                    <select
+                      disabled={!addPageNumbers}
+                      value={pageNumberFormat}
+                      onChange={(e) => setPageNumberFormat(e.target.value as any)}
+                      className="h-8 w-full rounded border border-slate-300 bg-white px-2 text-xs disabled:opacity-50 dark:border-[#39404e] dark:bg-[#17191e]"
+                    >
+                      <option value="page-of">Page 1 of {activeDoc.pageCount}</option>
+                      <option value="slash">1 / {activeDoc.pageCount}</option>
+                      <option value="number">1</option>
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-500 dark:text-[#9ca3af]">Position</span>
+                    <select
+                      disabled={!addPageNumbers}
+                      value={pageNumberPosition}
+                      onChange={(e) => setPageNumberPosition(e.target.value as any)}
+                      className="h-8 w-full rounded border border-slate-300 bg-white px-2 text-xs disabled:opacity-50 dark:border-[#39404e] dark:bg-[#17191e]"
+                    >
+                      <option value="bottom-center">Bottom Center</option>
+                      <option value="bottom-right">Bottom Right</option>
+                      <option value="top-right">Top Right</option>
+                    </select>
+                  </label>
+                </div>
+
+                <label className="block space-y-1">
+                  <span className="text-[11px] text-slate-500 dark:text-[#9ca3af]">
+                    Target Pages (blank = all pages, or e.g. 1-3, 5)
+                  </span>
+                  <input
+                    type="text"
+                    value={wmRangeInput}
+                    onChange={(e) => setWmRangeInput(e.target.value)}
+                    placeholder={`All ${activeDoc.pageCount} pages`}
+                    className="h-8 w-full rounded border border-slate-300 bg-white px-2.5 font-mono-tabular text-xs dark:border-[#39404e] dark:bg-[#17191e]"
+                  />
+                </label>
+              </div>
+
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleApplyWatermarkAndHeaders}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-color)] px-4 py-2 font-semibold text-white hover:brightness-110 disabled:opacity-50 cursor-pointer"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  Apply to Document
+                </button>
+              </div>
+            </div>
+          )}
+
+          {tab === 'privacy' && activeDoc && (
+            <div className="space-y-4" data-testid="privacy-panel">
+              <p className="text-slate-600 dark:text-[#a2a9b5]">
+                Permanently burn redactions, flatten editable forms/annotations, and scrub hidden metadata from{' '}
+                <strong className="text-slate-900 dark:text-white">{activeDoc.fileName}</strong>.
+              </p>
+
+              {/* Privacy Audit Summary */}
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-[#2e3440] dark:bg-[#191c22]">
+                  <div className="text-[10px] text-slate-500 dark:text-[#8f96a3]">Redaction Boxes</div>
+                  <div className="mt-0.5 font-mono-tabular text-sm font-bold text-rose-500">
+                    {activeDoc.annotations.filter((a) => a.type === 'redact').length}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-[#2e3440] dark:bg-[#191c22]">
+                  <div className="text-[10px] text-slate-500 dark:text-[#8f96a3]">Annotations</div>
+                  <div className="mt-0.5 font-mono-tabular text-sm font-bold">
+                    {activeDoc.annotations.filter((a) => a.type !== 'redact').length}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-[#2e3440] dark:bg-[#191c22]">
+                  <div className="text-[10px] text-slate-500 dark:text-[#8f96a3]">Form Fields</div>
+                  <div className="mt-0.5 font-mono-tabular text-sm font-bold">
+                    {activeDoc.formFields.length}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-[#2e3440] dark:bg-[#191c22]">
+                  <div className="text-[10px] text-slate-500 dark:text-[#8f96a3]">Attachments</div>
+                  <div className="mt-0.5 font-mono-tabular text-sm font-bold">
+                    {activeDoc.attachments.length}
+                  </div>
+                </div>
+              </div>
+
+              {/* Detected Metadata Preview */}
+              <div className="rounded-lg border border-slate-200 p-3 text-[11px] dark:border-[#2e3440]">
+                <div className="mb-1.5 font-semibold text-slate-800 dark:text-white">
+                  Metadata Audit
+                </div>
+                <div className="grid grid-cols-1 gap-1 text-slate-600 sm:grid-cols-2 dark:text-[#a2a9b5]">
+                  <div>
+                    Title: <span className="font-medium text-slate-800 dark:text-white">{activeDoc.metadata.title || 'Empty'}</span>
+                  </div>
+                  <div>
+                    Author: <span className="font-medium text-slate-800 dark:text-white">{activeDoc.metadata.author || 'Empty'}</span>
+                  </div>
+                  <div>
+                    Creator: <span className="font-medium text-slate-800 dark:text-white">{activeDoc.metadata.creator || 'Empty'}</span>
+                  </div>
+                  <div>
+                    Producer: <span className="font-medium text-slate-800 dark:text-white">{activeDoc.metadata.producer || 'Empty'}</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Action Checkboxes */}
+              <div className="space-y-2.5 rounded-lg border border-slate-200 p-3.5 dark:border-[#2e3440]">
+                <label className="flex cursor-pointer items-start gap-2.5">
+                  <input
+                    type="checkbox"
+                    checked={applyRedactions}
+                    onChange={(e) => setApplyRedactions(e.target.checked)}
+                    className="mt-0.5 accent-[var(--accent-color)]"
+                  />
+                  <div>
+                    <div className="font-semibold text-slate-800 dark:text-white">
+                      Permanently Burn Redaction Boxes
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-[#9ca3af]">
+                      Rasterizes redacted pages at 2x DPI with opaque black bars so redacted text cannot be copied or searched.
+                    </div>
+                  </div>
+                </label>
+
+                <label className="flex cursor-pointer items-start gap-2.5">
+                  <input
+                    type="checkbox"
+                    checked={flattenAnnotationsAndForms}
+                    onChange={(e) => setFlattenAnnotationsAndForms(e.target.checked)}
+                    className="mt-0.5 accent-[var(--accent-color)]"
+                  />
+                  <div>
+                    <div className="font-semibold text-slate-800 dark:text-white">
+                      Flatten Annotations &amp; Interactive Forms
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-[#9ca3af]">
+                      Converts highlights, stamps, signatures, and filled form inputs into static non-editable PDF content.
+                    </div>
+                  </div>
+                </label>
+
+                <label className="flex cursor-pointer items-start gap-2.5">
+                  <input
+                    type="checkbox"
+                    checked={scrubMetadata}
+                    onChange={(e) => setScrubMetadata(e.target.checked)}
+                    className="mt-0.5 accent-[var(--accent-color)]"
+                  />
+                  <div>
+                    <div className="font-semibold text-slate-800 dark:text-white">
+                      Scrub Document Metadata &amp; XMP Properties
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-[#9ca3af]">
+                      Clears Title, Author, Subject, Keywords, Creator, Producer, timestamps, and embedded XML metadata.
+                    </div>
+                  </div>
+                </label>
+
+                <label className="flex cursor-pointer items-start gap-2.5">
+                  <input
+                    type="checkbox"
+                    checked={removeAttachments}
+                    onChange={(e) => setRemoveAttachments(e.target.checked)}
+                    className="mt-0.5 accent-[var(--accent-color)]"
+                  />
+                  <div>
+                    <div className="font-semibold text-slate-800 dark:text-white">
+                      Strip Embedded File Attachments
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-[#9ca3af]">
+                      Removes any hidden files attached to the PDF catalog or pages.
+                    </div>
+                  </div>
+                </label>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => handleRunSanitize('export')}
+                  className="rounded-lg border border-slate-300 px-4 py-2 font-medium hover:bg-slate-100 disabled:opacity-50 dark:border-[#39404e] dark:hover:bg-[#2b303a] cursor-pointer"
+                >
+                  Export Clean Copy...
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => handleRunSanitize('replace')}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-color)] px-4 py-2 font-semibold text-white hover:brightness-110 disabled:opacity-50 cursor-pointer"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  Apply to Current Tab
                 </button>
               </div>
             </div>

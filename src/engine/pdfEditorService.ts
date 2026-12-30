@@ -88,27 +88,40 @@ function attachNativeAnnot(
   let annotDict: Record<string, any> | null = null;
   const [x1, y1, x2, y2] = rect;
 
+  const quadPoints: number[] = [];
+  if (ann.rects && ann.rects.length > 0) {
+    for (const r of ann.rects) {
+      const rx1 = Math.max(0, r.x * pageWidth);
+      const rx2 = Math.min(pageWidth, (r.x + r.width) * pageWidth);
+      const ry1 = Math.max(0, pageHeight - (r.y + r.height) * pageHeight);
+      const ry2 = Math.min(pageHeight, pageHeight - r.y * pageHeight);
+      quadPoints.push(rx1, ry2, rx2, ry2, rx1, ry1, rx2, ry1);
+    }
+  } else {
+    quadPoints.push(x1, y2, x2, y2, x1, y1, x2, y1);
+  }
+
   switch (ann.type) {
     case 'highlight':
       annotDict = {
         ...base,
         Subtype: PDFName.of('Highlight'),
         CA: Math.min(0.45, ann.opacity),
-        QuadPoints: [x1, y2, x2, y2, x1, y1, x2, y1],
+        QuadPoints: quadPoints,
       };
       break;
     case 'underline':
       annotDict = {
         ...base,
         Subtype: PDFName.of('Underline'),
-        QuadPoints: [x1, y2, x2, y2, x1, y1, x2, y1],
+        QuadPoints: quadPoints,
       };
       break;
     case 'strikethrough':
       annotDict = {
         ...base,
         Subtype: PDFName.of('StrikeOut'),
-        QuadPoints: [x1, y2, x2, y2, x1, y1, x2, y1],
+        QuadPoints: quadPoints,
       };
       break;
     case 'note':
@@ -173,11 +186,22 @@ function attachNativeAnnot(
       }
       break;
     }
+    case 'stamp':
     case 'signature':
       annotDict = {
         ...base,
         Subtype: PDFName.of('Stamp'),
-        Name: PDFName.of('Draft'),
+        Name: PDFName.of(ann.stampLabel || 'Draft'),
+      };
+      break;
+    case 'redact':
+      annotDict = {
+        ...base,
+        Subtype: PDFName.of('Redact'),
+        IC: [0, 0, 0],
+        C: [0, 0, 0],
+        CA: 1,
+        Contents: PDFString.of(ann.text || 'Redacted'),
       };
       break;
   }
@@ -198,12 +222,45 @@ export async function savePdfWithEdits(
     annotations: PdfAnnotation[];
     bookmarks: UserBookmark[];
     pageRotations: Record<number, number>;
+    formValues?: Record<string, string | boolean>;
     compress?: boolean;
   }
 ): Promise<Uint8Array> {
   const pdfDoc = await PDFDocument.load(originalBytes, { ignoreEncryption: true });
   const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+  const boldFont = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
   const pages = pdfDoc.getPages();
+
+  // Persist interactive AcroForm field values if present
+  if (options.formValues && Object.keys(options.formValues).length > 0) {
+    try {
+      const form = pdfDoc.getForm();
+      for (const [fieldName, val] of Object.entries(options.formValues)) {
+        try {
+          const field = form.getFieldMaybe(fieldName);
+          if (!field) continue;
+          const anyField = field as any;
+          if (typeof anyField.setText === 'function') {
+            anyField.setText(String(val ?? ''));
+          } else if (typeof anyField.check === 'function' && typeof anyField.uncheck === 'function') {
+            if (val) anyField.check();
+            else anyField.uncheck();
+          } else if (typeof anyField.select === 'function') {
+            if (val) anyField.select(String(val));
+          }
+        } catch {
+          // Skip individual read-only or incompatible field
+        }
+      }
+      try {
+        form.updateFieldAppearances(font);
+      } catch {
+        // Ignore font appearance regeneration errors on custom widgets
+      }
+    } catch {
+      // Document may not contain an AcroForm dictionary
+    }
+  }
 
   // Apply page rotations & strip any prior RJSP-managed /Annots to prevent duplicates
   for (let i = 0; i < pages.length; i++) {
@@ -231,34 +288,56 @@ export async function savePdfWithEdits(
     const yBottom = height - (ann.y + ann.height) * height;
     const yTop = height - ann.y * height;
 
+    const markupRects =
+      ann.rects && ann.rects.length > 0
+        ? ann.rects
+        : [{ x: ann.x, y: ann.y, width: ann.width, height: ann.height }];
+
     switch (ann.type) {
       case 'highlight':
-        page.drawRectangle({
-          x,
-          y: yBottom,
-          width: w,
-          height: h,
-          color: pdfColor,
-          opacity: Math.min(0.45, ann.opacity),
-        });
+        for (const r of markupRects) {
+          const rx = r.x * width;
+          const rw = Math.max(4, r.width * width);
+          const rh = Math.max(4, r.height * height);
+          const ryBottom = height - (r.y + r.height) * height;
+          page.drawRectangle({
+            x: rx,
+            y: ryBottom,
+            width: rw,
+            height: rh,
+            color: pdfColor,
+            opacity: Math.min(0.45, ann.opacity),
+          });
+        }
         break;
       case 'underline':
-        page.drawLine({
-          start: { x, y: yBottom + 1 },
-          end: { x: x + w, y: yBottom + 1 },
-          thickness: Math.max(1.5, ann.strokeWidth),
-          color: pdfColor,
-          opacity: ann.opacity,
-        });
+        for (const r of markupRects) {
+          const rx = r.x * width;
+          const rw = Math.max(4, r.width * width);
+          const ryBottom = height - (r.y + r.height) * height;
+          page.drawLine({
+            start: { x: rx, y: ryBottom + 1 },
+            end: { x: rx + rw, y: ryBottom + 1 },
+            thickness: Math.max(1.5, ann.strokeWidth),
+            color: pdfColor,
+            opacity: ann.opacity,
+          });
+        }
         break;
       case 'strikethrough':
-        page.drawLine({
-          start: { x, y: yBottom + h / 2 },
-          end: { x: x + w, y: yBottom + h / 2 },
-          thickness: Math.max(1.5, ann.strokeWidth),
-          color: pdfColor,
-          opacity: ann.opacity,
-        });
+        for (const r of markupRects) {
+          const rx = r.x * width;
+          const rw = Math.max(4, r.width * width);
+          const rh = Math.max(4, r.height * height);
+          const ryBottom = height - (r.y + r.height) * height;
+          page.drawLine({
+            start: { x: rx, y: ryBottom + rh / 2 },
+            end: { x: rx + rw, y: ryBottom + rh / 2 },
+            thickness: Math.max(1.5, ann.strokeWidth),
+            color: pdfColor,
+            opacity: ann.opacity,
+          });
+        }
         break;
       case 'rectangle':
         page.drawRectangle({
@@ -347,10 +426,11 @@ export async function savePdfWithEdits(
             x,
             y: yTop - 12,
             size: 11,
+            lineHeight: 14,
             font,
             color: pdfColor,
             opacity: ann.opacity,
-            maxWidth: Math.max(140, w),
+            maxWidth: Math.max(80, w),
           });
         }
         break;
@@ -379,6 +459,68 @@ export async function savePdfWithEdits(
         }
         break;
       }
+      case 'stamp': {
+        const label = (ann.stampLabel || ann.text || 'APPROVED').toUpperCase();
+        const subtext = ann.stampSubtext || '';
+        page.drawRectangle({
+          x,
+          y: yBottom,
+          width: w,
+          height: h,
+          borderColor: pdfColor,
+          borderWidth: 2.2,
+          color: pdfColor,
+          opacity: Math.min(0.1, ann.opacity * 0.12),
+        });
+        page.drawRectangle({
+          x,
+          y: yBottom,
+          width: w,
+          height: h,
+          borderColor: pdfColor,
+          borderWidth: 2.2,
+          opacity: ann.opacity,
+        });
+        const labelSize = Math.min(18, Math.max(9, h * (subtext ? 0.36 : 0.45)));
+        const labelWidth = boldFont.widthOfTextAtSize(label, labelSize);
+        page.drawText(label, {
+          x: x + Math.max(6, (w - labelWidth) / 2),
+          y: yBottom + (subtext ? h * 0.46 : (h - labelSize) / 2 + 2),
+          size: labelSize,
+          font: boldFont,
+          color: pdfColor,
+          opacity: ann.opacity,
+        });
+        if (subtext) {
+          const subSize = Math.min(9, Math.max(6.5, h * 0.18));
+          const subW = font.widthOfTextAtSize(subtext, subSize);
+          page.drawText(subtext, {
+            x: x + Math.max(6, (w - subW) / 2),
+            y: yBottom + h * 0.18,
+            size: subSize,
+            font,
+            color: pdfColor,
+            opacity: ann.opacity * 0.9,
+          });
+        }
+        break;
+      }
+      case 'redact':
+        for (const r of markupRects) {
+          const rx = r.x * width;
+          const rw = Math.max(4, r.width * width);
+          const rh = Math.max(4, r.height * height);
+          const ryBottom = height - (r.y + r.height) * height;
+          page.drawRectangle({
+            x: rx,
+            y: ryBottom,
+            width: rw,
+            height: rh,
+            color: rgb(0, 0, 0),
+            opacity: 1,
+          });
+        }
+        break;
       case 'signature': {
         if (ann.imageDataUrl) {
           const decoded = dataUrlToBytes(ann.imageDataUrl);
@@ -523,4 +665,271 @@ export async function createPdfFromLocalFiles(
   }
 
   return doc.save({ useObjectStreams: true });
+}
+
+export interface WatermarkAndHeaderOptions {
+  watermarkText?: string;
+  watermarkColor?: string;
+  watermarkOpacity?: number;
+  watermarkSize?: number;
+  watermarkAngle?: number;
+  headerText?: string;
+  footerText?: string;
+  headerFooterAlign?: 'left' | 'center' | 'right';
+  addPageNumbers?: boolean;
+  pageNumberFormat?: 'page-of' | 'slash' | 'number';
+  pageNumberPosition?: 'bottom-center' | 'bottom-right' | 'top-right';
+  targetPages?: number[]; // 1-indexed; defaults to all pages
+}
+
+export async function applyWatermarkAndHeaders(
+  sourceBytes: Uint8Array,
+  opts: WatermarkAndHeaderOptions
+): Promise<Uint8Array> {
+  const pdfDoc = await PDFDocument.load(sourceBytes, { ignoreEncryption: true });
+  const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+  const boldFont = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  const pages = pdfDoc.getPages();
+  const totalPages = pages.length;
+  const allowed =
+    opts.targetPages && opts.targetPages.length > 0 ? new Set(opts.targetPages) : null;
+
+  const wmNorm = hexToRgbNorm(opts.watermarkColor || '#64748b');
+  const wmColor = rgb(wmNorm.r, wmNorm.g, wmNorm.b);
+  const wmOpacity = Math.min(0.85, Math.max(0.05, opts.watermarkOpacity ?? 0.22));
+  const wmSize = Math.min(120, Math.max(16, opts.watermarkSize ?? 52));
+  const wmAngle = opts.watermarkAngle ?? 45;
+  const align = opts.headerFooterAlign ?? 'center';
+  const hfColor = rgb(0.28, 0.32, 0.38);
+
+  const computeAlignedX = (textWidth: number, pageWidth: number, margin = 36) => {
+    if (align === 'left') return margin;
+    if (align === 'right') return Math.max(margin, pageWidth - margin - textWidth);
+    return Math.max(margin, (pageWidth - textWidth) / 2);
+  };
+
+  for (let i = 0; i < pages.length; i++) {
+    const pageNum = i + 1;
+    if (allowed && !allowed.has(pageNum)) continue;
+    const page = pages[i];
+    const { width, height } = page.getSize();
+
+    // 1. Watermark
+    const wmText = opts.watermarkText?.trim();
+    if (wmText) {
+      const textWidth = boldFont.widthOfTextAtSize(wmText, wmSize);
+      const rad = (wmAngle * Math.PI) / 180;
+      const cx = width / 2;
+      const cy = height / 2;
+      page.drawText(wmText, {
+        x: cx - (textWidth / 2) * Math.cos(rad) + (wmSize * 0.3) * Math.sin(rad),
+        y: cy - (textWidth / 2) * Math.sin(rad) - (wmSize * 0.3) * Math.cos(rad),
+        size: wmSize,
+        font: boldFont,
+        color: wmColor,
+        opacity: wmOpacity,
+        rotate: degrees(wmAngle),
+      });
+    }
+
+    // 2. Header
+    const header = opts.headerText?.trim();
+    if (header) {
+      const hSize = 9.5;
+      const hw = font.widthOfTextAtSize(header, hSize);
+      page.drawText(header, {
+        x: computeAlignedX(hw, width),
+        y: height - 26,
+        size: hSize,
+        font,
+        color: hfColor,
+        opacity: 0.85,
+      });
+    }
+
+    // 3. Footer
+    const footer = opts.footerText?.trim();
+    if (footer) {
+      const fSize = 9.5;
+      const fw = font.widthOfTextAtSize(footer, fSize);
+      page.drawText(footer, {
+        x: computeAlignedX(fw, width),
+        y: 20,
+        size: fSize,
+        font,
+        color: hfColor,
+        opacity: 0.85,
+      });
+    }
+
+    // 4. Page Numbers
+    if (opts.addPageNumbers) {
+      const fmt = opts.pageNumberFormat || 'page-of';
+      const label =
+        fmt === 'page-of'
+          ? `Page ${pageNum} of ${totalPages}`
+          : fmt === 'slash'
+          ? `${pageNum} / ${totalPages}`
+          : `${pageNum}`;
+      const pSize = 9.5;
+      const pw = font.widthOfTextAtSize(label, pSize);
+      const pos = opts.pageNumberPosition || 'bottom-center';
+      let px = (width - pw) / 2;
+      let py = footer ? 34 : 20;
+      if (pos === 'bottom-right') {
+        px = Math.max(36, width - 36 - pw);
+      } else if (pos === 'top-right') {
+        px = Math.max(36, width - 36 - pw);
+        py = header ? height - 40 : height - 26;
+      }
+      page.drawText(label, {
+        x: px,
+        y: py,
+        size: pSize,
+        font,
+        color: hfColor,
+        opacity: 0.9,
+      });
+    }
+  }
+
+  return pdfDoc.save({ useObjectStreams: true });
+}
+
+export interface SanitizePdfOptions {
+  annotations: PdfAnnotation[];
+  pageRotations?: Record<number, number>;
+  formValues?: Record<string, string | boolean>;
+  applyRedactions: boolean;
+  flattenAnnotationsAndForms: boolean;
+  scrubMetadata: boolean;
+  removeAttachments: boolean;
+  rasterizedRedactedPages?: Record<number, Uint8Array>;
+}
+
+/**
+ * Permanently sanitizes a PDF offline:
+ * - Optionally replaces redacted pages with high-DPI flattened PNGs (stripping underlying text)
+ *   or burns solid black redaction bars
+ * - Optionally flattens all annotations & AcroForm fields into static uneditable graphics
+ * - Optionally scrubs Info dictionary metadata, XMP Metadata streams, and embedded RJSP state
+ * - Optionally removes embedded file attachments
+ */
+export async function sanitizeAndFlattenPdf(
+  sourceBytes: Uint8Array,
+  options: SanitizePdfOptions
+): Promise<Uint8Array> {
+  // First normalize annotations & form values onto a working PDF
+  const workingBytes = await savePdfWithEdits(sourceBytes, {
+    annotations: options.annotations.filter((a) =>
+      options.applyRedactions || options.flattenAnnotationsAndForms ? true : a.type !== 'redact'
+    ),
+    bookmarks: [],
+    pageRotations: options.pageRotations ?? {},
+    formValues: options.formValues,
+    compress: false,
+  });
+
+  const pdfDoc = await PDFDocument.load(workingBytes, {
+    ignoreEncryption: true,
+    updateMetadata: !options.scrubMetadata,
+  });
+  const pages = pdfDoc.getPages();
+
+  // Flatten AcroForm fields if requested
+  if (options.flattenAnnotationsAndForms) {
+    try {
+      const form = pdfDoc.getForm();
+      form.flatten();
+    } catch {
+      // No AcroForm present or already flattened
+    }
+  }
+
+  const totalPages = pdfDoc.getPageCount();
+
+  // Replace redacted pages with rasterized images (if provided) and strip /Annots on flattened pages
+  for (let i = 0; i < totalPages; i++) {
+    const pageNum = i + 1;
+    const page = pdfDoc.getPage(i);
+    const rasterPng = options.applyRedactions
+      ? options.rasterizedRedactedPages?.[pageNum]
+      : undefined;
+
+    if (rasterPng) {
+      const { width, height } = page.getSize();
+      const rot = page.getRotation().angle;
+      const isSwapped = rot % 180 !== 0;
+      const visW = isSwapped ? height : width;
+      const visH = isSwapped ? width : height;
+      const embedded = await pdfDoc.embedPng(rasterPng);
+      const freshPage = pdfDoc.insertPage(i, [visW, visH]);
+      freshPage.drawImage(embedded, {
+        x: 0,
+        y: 0,
+        width: visW,
+        height: visH,
+      });
+      pdfDoc.removePage(i + 1);
+      continue;
+    }
+
+    if (options.flattenAnnotationsAndForms) {
+      page.node.delete(PDFName.of('Annots'));
+    } else if (options.applyRedactions) {
+      // Strip only RJSP Redact annotations so they are burned black without remaining editable
+      const annotsObj = page.node.Annots();
+      if (annotsObj) {
+        const keepRefs: any[] = [];
+        for (let k = 0; k < annotsObj.size(); k++) {
+          const ref = annotsObj.get(k);
+          const dict = pdfDoc.context.lookup(ref) as any;
+          const subtype = dict?.get?.(PDFName.of('Subtype'));
+          const nm = dict?.get?.(PDFName.of('NM'));
+          const nmStr = nm?.decodeText ? nm.decodeText() : '';
+          if (subtype === PDFName.of('Redact') && nmStr.startsWith(RJSP_ANNOT_PREFIX)) {
+            continue;
+          }
+          keepRefs.push(ref);
+        }
+        page.node.set(PDFName.of('Annots'), pdfDoc.context.obj(keepRefs));
+      }
+    }
+  }
+
+  // Remove embedded attachments if requested
+  if (options.removeAttachments) {
+    try {
+      const namesRef = pdfDoc.catalog.get(PDFName.of('Names'));
+      if (namesRef) {
+        const namesDict = pdfDoc.context.lookup(namesRef) as any;
+        if (namesDict && typeof namesDict.delete === 'function') {
+          namesDict.delete(PDFName.of('EmbeddedFiles'));
+        }
+      }
+      pdfDoc.catalog.delete(PDFName.of('AF'));
+      for (const p of pdfDoc.getPages()) {
+        p.node.delete(PDFName.of('AF'));
+      }
+    } catch {
+      // Ignore missing names dictionary
+    }
+  }
+
+  // Scrub metadata & embedded RJSP state
+  if (options.scrubMetadata || options.flattenAnnotationsAndForms) {
+    const cleanSubject = (pdfDoc.getSubject() || '').split(RJSP_MARKER_SUBJECT_PREFIX)[0].trim();
+    if (options.scrubMetadata) {
+      try {
+        pdfDoc.catalog.delete(PDFName.of('Metadata'));
+        delete pdfDoc.context.trailerInfo.Info;
+      } catch {
+        // Ignore optional metadata stream errors
+      }
+    } else {
+      pdfDoc.setSubject(cleanSubject);
+    }
+  }
+
+  return pdfDoc.save({ useObjectStreams: true });
 }

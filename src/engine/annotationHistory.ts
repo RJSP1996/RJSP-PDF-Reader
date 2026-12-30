@@ -12,6 +12,7 @@ export function cloneAnnotations(list: PdfAnnotation[]): PdfAnnotation[] {
   return list.map((ann) => ({
     ...ann,
     points: ann.points ? ann.points.map((pt) => ({ ...pt })) : undefined,
+    rects: ann.rects ? ann.rects.map((r) => ({ ...r })) : undefined,
   }));
 }
 
@@ -80,11 +81,21 @@ export function translateAnnotation(
       }))
     : undefined;
 
+  const nextRects = ann.rects
+    ? ann.rects.map((r) => ({
+        x: clampNormCoord(r.x + actualDx),
+        y: clampNormCoord(r.y + actualDy),
+        width: r.width,
+        height: r.height,
+      }))
+    : undefined;
+
   return {
     ...ann,
     x: nextX,
     y: nextY,
     points: nextPoints,
+    rects: nextRects,
   };
 }
 
@@ -109,10 +120,20 @@ export function resizeAnnotation(
       }))
     : undefined;
 
+  const nextRects = ann.rects
+    ? ann.rects.map((r) => ({
+        x: clampNormCoord(ann.x + (r.x - ann.x) * scaleX),
+        y: clampNormCoord(ann.y + (r.y - ann.y) * scaleY),
+        width: Math.max(0.004, r.width * scaleX),
+        height: Math.max(0.004, r.height * scaleY),
+      }))
+    : undefined;
+
   return {
     ...ann,
     width: nextW,
     height: nextH,
     points: nextPoints,
+    rects: nextRects,
   };
 }

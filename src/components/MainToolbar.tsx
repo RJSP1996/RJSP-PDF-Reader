@@ -9,12 +9,14 @@ import {
   Circle,
   Columns2,
   Contrast,
+  EyeOff,
   FilePlus2,
   FileSignature,
   FolderOpen,
   Hand,
   Highlighter,
   Layers,
+  List,
   Maximize,
   Minimize,
   Minus,
@@ -32,6 +34,7 @@ import {
   ScrollText,
   Search,
   Square,
+  Stamp,
   StickyNote,
   Strikethrough,
   Trash2,
@@ -48,6 +51,7 @@ import type {
   AnnotationTool,
   OpenDocumentTab,
   PageFilterMode,
+  SearchMatch,
   ViewMode,
   ZoomPreset,
 } from '../types/pdf';
@@ -73,6 +77,7 @@ interface MainToolbarProps {
   searchCaseSensitive: boolean;
   searchMatchIndex: number;
   searchTotalMatches: number;
+  searchMatches: SearchMatch[];
   onOpenFile: () => void;
   onSave: () => void;
   onSaveAs: () => void;
@@ -95,6 +100,7 @@ interface MainToolbarProps {
   onUndo: () => void;
   onRedo: () => void;
   onOpenSignatureModal: () => void;
+  onInsertStamp: (label: string, color: string, includeDate: boolean) => void;
   onSelectTool: (tool: AnnotationTool) => void;
   onChangeAnnotationColor: (color: string) => void;
   onChangeAnnotationOpacity: (opacity: number) => void;
@@ -103,6 +109,7 @@ interface MainToolbarProps {
   onSearchQueryChange: (q: string) => void;
   onToggleCaseSensitive: () => void;
   onSearchNavigate: (dir: 'next' | 'prev') => void;
+  onSelectSearchMatch: (index: number) => void;
 }
 
 const ANNOTATION_COLORS = [
@@ -135,6 +142,7 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
   searchCaseSensitive,
   searchMatchIndex,
   searchTotalMatches,
+  searchMatches,
   onOpenFile,
   onSave,
   onSaveAs,
@@ -157,6 +165,7 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
   onUndo,
   onRedo,
   onOpenSignatureModal,
+  onInsertStamp,
   onSelectTool,
   onChangeAnnotationColor,
   onChangeAnnotationOpacity,
@@ -165,8 +174,13 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
   onSearchQueryChange,
   onToggleCaseSensitive,
   onSearchNavigate,
+  onSelectSearchMatch,
 }) => {
   const [pageInput, setPageInput] = useState('1');
+  const [showSearchList, setShowSearchList] = useState(true);
+  const [showStampMenu, setShowStampMenu] = useState(false);
+  const [customStampText, setCustomStampText] = useState('');
+  const [stampIncludeDate, setStampIncludeDate] = useState(true);
 
   useEffect(() => {
     if (activeDoc) {
@@ -508,6 +522,17 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
 
           <button
             type="button"
+            onClick={() => onSelectTool(activeTool === 'hand' ? 'select' : 'hand')}
+            disabled={disabledDoc}
+            aria-label="Toggle Hand Pan Tool"
+            title="Hand Pan Tool (drag to pan viewport, or hold Space)"
+            className={activeTool === 'hand' && !disabledDoc ? btnActive : btnGhost}
+          >
+            <Hand className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
             onClick={onToggleAnnotationBar}
             disabled={disabledDoc}
             aria-label="Toggle Annotation Tools"
@@ -596,6 +621,7 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
                 { id: 'circle', label: 'Circle', icon: Circle },
                 { id: 'arrow', label: 'Arrow', icon: ArrowUpRight },
                 { id: 'line', label: 'Line', icon: Minus },
+                { id: 'redact', label: 'Redact Box', icon: EyeOff },
               ] as const
             ).map((tool) => {
               const Icon = tool.icon;
@@ -626,6 +652,91 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
               <FileSignature className="h-3.5 w-3.5" />
               <span>Sign</span>
             </button>
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setShowStampMenu((s) => !s)}
+                aria-label="Add Rubber Stamp"
+                aria-expanded={showStampMenu}
+                title="Insert Rubber Stamp (Approved, Confidential, Draft, Custom)"
+                className={showStampMenu ? btnActive : btnGhost}
+              >
+                <Stamp className="h-3.5 w-3.5 text-[var(--accent-color)]" />
+                <span className="hidden sm:inline text-[11px]">Stamp</span>
+                <ChevronDown className="h-3 w-3 opacity-70" />
+              </button>
+
+              {showStampMenu && (
+                <div
+                  className="absolute left-0 top-8 z-50 w-64 rounded-xl border border-slate-200 bg-white p-3 shadow-xl dark:border-[#343a47] dark:bg-[#20232b]"
+                  data-testid="stamp-popover"
+                >
+                  <div className="mb-2 flex items-center justify-between text-[11px] font-semibold text-slate-700 dark:text-[#d1d5db]">
+                    <span>Rubber Stamps</span>
+                    <label className="flex items-center gap-1 font-normal text-slate-500 dark:text-[#9ca3af] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={stampIncludeDate}
+                        onChange={(e) => setStampIncludeDate(e.target.checked)}
+                        className="h-3 w-3 accent-[var(--accent-color)]"
+                      />
+                      Date
+                    </label>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(
+                      [
+                        { label: 'APPROVED', color: '#10b981' },
+                        { label: 'CONFIDENTIAL', color: '#e14d3b' },
+                        { label: 'DRAFT', color: '#f59e0b' },
+                        { label: 'REVIEWED', color: '#3b82f6' },
+                        { label: 'FINAL', color: '#8b5cf6' },
+                        { label: 'VOID', color: '#64748b' },
+                      ] as const
+                    ).map((st) => (
+                      <button
+                        key={st.label}
+                        type="button"
+                        onClick={() => {
+                          onInsertStamp(st.label, st.color, stampIncludeDate);
+                          setShowStampMenu(false);
+                        }}
+                        style={{ color: st.color, borderColor: st.color }}
+                        className="rounded border-2 px-2 py-1 text-[10px] font-extrabold tracking-wider uppercase transition-transform hover:scale-[1.03] cursor-pointer"
+                      >
+                        {st.label}
+                      </button>
+                    ))}
+                  </div>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const clean = customStampText.trim();
+                      if (!clean) return;
+                      onInsertStamp(clean.toUpperCase(), annotationColor, stampIncludeDate);
+                      setCustomStampText('');
+                      setShowStampMenu(false);
+                    }}
+                    className="mt-2.5 flex gap-1.5 border-t border-slate-200 pt-2.5 dark:border-[#2e333e]"
+                  >
+                    <input
+                      type="text"
+                      value={customStampText}
+                      onChange={(e) => setCustomStampText(e.target.value)}
+                      placeholder="Custom stamp..."
+                      className="h-7 min-w-0 flex-1 rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-[#363c4a] dark:bg-[#17191e] dark:text-[#eef0f3]"
+                    />
+                    <button
+                      type="submit"
+                      className="h-7 rounded bg-[var(--accent-color)] px-2.5 text-[11px] font-semibold text-white cursor-pointer"
+                    >
+                      Place
+                    </button>
+                  </form>
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="flex items-center gap-2">
@@ -693,80 +804,128 @@ export const MainToolbar: React.FC<MainToolbarProps> = ({
         </div>
       )}
 
-      {/* Search Bar */}
+      {/* Search Bar + Clickable Match List */}
       {showSearchBar && !disabledDoc && (
         <div
-          className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-100 px-3 py-1.5 dark:border-[#2d323d] dark:bg-[#191c22]"
+          className="border-t border-slate-200 bg-slate-100 dark:border-[#2d323d] dark:bg-[#191c22]"
           data-testid="search-bar"
         >
-          <div className="flex flex-1 items-center gap-2 max-w-xl">
-            <Search className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-            <input
-              type="text"
-              autoFocus
-              value={searchQuery}
-              onChange={(e) => onSearchQueryChange(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  onSearchNavigate(e.shiftKey ? 'prev' : 'next');
-                } else if (e.key === 'Escape') {
-                  onToggleSearchBar();
-                }
-              }}
-              placeholder="Find words or phrases across document..."
-              aria-label="Search document text"
-              className="h-7 flex-1 rounded border border-slate-300 bg-white px-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[var(--accent-color)] focus:outline-none dark:border-[#363c4a] dark:bg-[#14161b] dark:text-[#f1f3f6]"
-            />
-            <button
-              type="button"
-              onClick={onToggleCaseSensitive}
-              aria-pressed={searchCaseSensitive}
-              title="Match Case"
-              className={`h-7 rounded px-2 text-[11px] font-mono-tabular transition-colors cursor-pointer ${
-                searchCaseSensitive
-                  ? 'bg-[var(--accent-color)] text-white'
-                  : 'border border-slate-300 text-slate-600 hover:bg-slate-200 dark:border-[#363c4a] dark:text-[#9ca3af] dark:hover:bg-[#2a2f3a]'
-              }`}
-            >
-              Aa
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
+            <div className="flex flex-1 items-center gap-2 max-w-xl">
+              <Search className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+              <input
+                type="text"
+                autoFocus
+                value={searchQuery}
+                onChange={(e) => onSearchQueryChange(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    onSearchNavigate(e.shiftKey ? 'prev' : 'next');
+                  } else if (e.key === 'Escape') {
+                    onToggleSearchBar();
+                  }
+                }}
+                placeholder="Find words or phrases across document..."
+                aria-label="Search document text"
+                className="h-7 flex-1 rounded border border-slate-300 bg-white px-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[var(--accent-color)] focus:outline-none dark:border-[#363c4a] dark:bg-[#14161b] dark:text-[#f1f3f6]"
+              />
+              <button
+                type="button"
+                onClick={onToggleCaseSensitive}
+                aria-pressed={searchCaseSensitive}
+                title="Match Case"
+                className={`h-7 rounded px-2 text-[11px] font-mono-tabular transition-colors cursor-pointer ${
+                  searchCaseSensitive
+                    ? 'bg-[var(--accent-color)] text-white'
+                    : 'border border-slate-300 text-slate-600 hover:bg-slate-200 dark:border-[#363c4a] dark:text-[#9ca3af] dark:hover:bg-[#2a2f3a]'
+                }`}
+              >
+                Aa
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <span className="min-w-[74px] text-center text-xs font-mono-tabular text-slate-600 dark:text-[#9ca3af]">
+                {searchQuery.trim()
+                  ? searchTotalMatches > 0
+                    ? `${searchMatchIndex + 1} / ${searchTotalMatches}`
+                    : '0 matches'
+                  : 'Type to find'}
+              </span>
+              <button
+                type="button"
+                disabled={searchTotalMatches === 0}
+                onClick={() => onSearchNavigate('prev')}
+                aria-label="Previous Match"
+                className={btnGhost}
+              >
+                <ChevronUp className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                disabled={searchTotalMatches === 0}
+                onClick={() => onSearchNavigate('next')}
+                aria-label="Next Match"
+                className={btnGhost}
+              >
+                <ChevronDown className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                disabled={searchTotalMatches === 0}
+                onClick={() => setShowSearchList((s) => !s)}
+                aria-label="Toggle Search Results List"
+                title="Show / Hide Match List"
+                className={showSearchList && searchTotalMatches > 0 ? btnActive : btnGhost}
+              >
+                <List className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Results</span>
+              </button>
+              <button
+                type="button"
+                onClick={onToggleSearchBar}
+                aria-label="Close Search"
+                className={btnGhost}
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
           </div>
 
-          <div className="flex items-center gap-1.5">
-            <span className="min-w-[74px] text-center text-xs font-mono-tabular text-slate-600 dark:text-[#9ca3af]">
-              {searchQuery.trim()
-                ? searchTotalMatches > 0
-                  ? `${searchMatchIndex + 1} / ${searchTotalMatches}`
-                  : '0 matches'
-                : 'Type to find'}
-            </span>
-            <button
-              type="button"
-              disabled={searchTotalMatches === 0}
-              onClick={() => onSearchNavigate('prev')}
-              aria-label="Previous Match"
-              className={btnGhost}
+          {showSearchList && searchQuery.trim() && searchMatches.length > 0 && (
+            <div
+              className="max-h-44 overflow-y-auto border-t border-slate-200 bg-white/80 px-3 py-1.5 dark:border-[#2d323d] dark:bg-[#14161b]"
+              data-testid="search-results-list"
             >
-              <ChevronUp className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              disabled={searchTotalMatches === 0}
-              onClick={() => onSearchNavigate('next')}
-              aria-label="Next Match"
-              className={btnGhost}
-            >
-              <ChevronDown className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={onToggleSearchBar}
-              aria-label="Close Search"
-              className={btnGhost}
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
+              <div className="grid grid-cols-1 gap-1 sm:grid-cols-2 lg:grid-cols-3">
+                {searchMatches.slice(0, 120).map((m, idx) => {
+                  const isCurrent = idx === searchMatchIndex;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => onSelectSearchMatch(idx)}
+                      className={`flex items-center gap-2 rounded-md border px-2 py-1 text-left text-[11px] transition-colors cursor-pointer ${
+                        isCurrent
+                          ? 'border-[var(--accent-color)] bg-[var(--accent-soft)] text-slate-900 dark:text-white'
+                          : 'border-slate-200 bg-white hover:bg-slate-100 text-slate-700 dark:border-[#2b303c] dark:bg-[#1e2128] dark:text-[#cbd0d8] dark:hover:bg-[#272b35]'
+                      }`}
+                    >
+                      <span className="shrink-0 rounded bg-slate-200 px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-slate-700 dark:bg-[#2d323e] dark:text-[#e2e5ea]">
+                        p.{m.pageNumber}
+                      </span>
+                      <span className="truncate">{m.snippet}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              {searchMatches.length > 120 && (
+                <p className="mt-1 text-center text-[10px] text-slate-400">
+                  Showing first 120 of {searchMatches.length} matches. Use Next/Prev to cycle all.
+                </p>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

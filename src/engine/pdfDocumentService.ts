@@ -7,8 +7,10 @@ import {
 } from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type {
+  PdfAnnotation,
   PdfAttachmentItem,
   PdfDocumentMetadata,
+  PdfFormField,
   PdfOutlineNode,
 } from '../types/pdf';
 
@@ -29,6 +31,8 @@ export interface LoadedPdfHandle {
   metadata: PdfDocumentMetadata;
   outline: PdfOutlineNode[];
   attachments: PdfAttachmentItem[];
+  formFields: PdfFormField[];
+  initialFormValues: Record<string, string | boolean>;
   pageDimensions: Array<{ width: number; height: number }>;
   pagesText: Array<{ pageNumber: number; text: string }>;
 }
@@ -198,12 +202,115 @@ export async function loadPdfDocument(
     }
   }
 
+  // Extract interactive AcroForm widgets (up to first 200 pages)
+  const formFields: PdfFormField[] = [];
+  const initialFormValues: Record<string, string | boolean> = {};
+  const formLimit = Math.min(pageCount, 200);
+  for (let p = 1; p <= formLimit; p++) {
+    try {
+      const page = await proxy.getPage(p);
+      const vp = page.getViewport({ scale: 1 });
+      const annots = await page.getAnnotations({ intent: 'display' });
+      for (let i = 0; i < annots.length; i++) {
+        const a: any = annots[i];
+        if (a?.subtype !== 'Widget' || !a?.fieldName || !Array.isArray(a?.rect) || a.rect.length < 4) {
+          continue;
+        }
+        // Skip pure push buttons
+        if (a.fieldType === 'Btn' && !a.checkBox && !a.radioButton) continue;
+
+        const [vx1, vy1] = vp.convertToViewportPoint(a.rect[0], a.rect[1]);
+        const [vx2, vy2] = vp.convertToViewportPoint(a.rect[2], a.rect[3]);
+        const minX = Math.min(vx1, vx2);
+        const minY = Math.min(vy1, vy2);
+        const maxX = Math.max(vx1, vx2);
+        const maxY = Math.max(vy1, vy2);
+        const w = Math.max(1, vp.width);
+        const h = Math.max(1, vp.height);
+
+        const rect = {
+          x: Math.max(0, Math.min(1, minX / w)),
+          y: Math.max(0, Math.min(1, minY / h)),
+          width: Math.max(0.01, Math.min(1, (maxX - minX) / w)),
+          height: Math.max(0.01, Math.min(1, (maxY - minY) / h)),
+        };
+
+        const fieldName = String(a.fieldName);
+        if (a.fieldType === 'Tx') {
+          const val = a.fieldValue != null ? String(a.fieldValue) : '';
+          if (!(fieldName in initialFormValues)) initialFormValues[fieldName] = val;
+          formFields.push({
+            id: `ff-${p}-${i}-${a.id || fieldName}`,
+            pageNumber: p,
+            fieldName,
+            fieldType: 'text',
+            rect,
+            value: val,
+            multiline: Boolean(a.multiLine),
+            readOnly: Boolean(a.readOnly),
+          });
+        } else if (a.fieldType === 'Btn' && a.checkBox) {
+          const checked = Boolean(a.fieldValue && String(a.fieldValue) !== 'Off');
+          if (!(fieldName in initialFormValues)) initialFormValues[fieldName] = checked;
+          formFields.push({
+            id: `ff-${p}-${i}-${a.id || fieldName}`,
+            pageNumber: p,
+            fieldName,
+            fieldType: 'checkbox',
+            rect,
+            value: checked,
+            exportValue: a.exportValue ? String(a.exportValue) : 'Yes',
+            readOnly: Boolean(a.readOnly),
+          });
+        } else if (a.fieldType === 'Btn' && a.radioButton) {
+          const exportVal = a.buttonValue ? String(a.buttonValue) : a.exportValue ? String(a.exportValue) : `opt${i}`;
+          const curVal = a.fieldValue ? String(a.fieldValue) : '';
+          if (!(fieldName in initialFormValues)) initialFormValues[fieldName] = curVal;
+          formFields.push({
+            id: `ff-${p}-${i}-${a.id || fieldName}`,
+            pageNumber: p,
+            fieldName,
+            fieldType: 'radio',
+            rect,
+            value: curVal,
+            exportValue: exportVal,
+            readOnly: Boolean(a.readOnly),
+          });
+        } else if (a.fieldType === 'Ch') {
+          const opts: string[] = Array.isArray(a.options)
+            ? a.options.map((o: any) => String(o?.displayValue ?? o?.exportValue ?? o ?? ''))
+            : [];
+          const val = Array.isArray(a.fieldValue)
+            ? String(a.fieldValue[0] ?? '')
+            : a.fieldValue != null
+            ? String(a.fieldValue)
+            : opts[0] ?? '';
+          if (!(fieldName in initialFormValues)) initialFormValues[fieldName] = val;
+          formFields.push({
+            id: `ff-${p}-${i}-${a.id || fieldName}`,
+            pageNumber: p,
+            fieldName,
+            fieldType: 'select',
+            rect,
+            value: val,
+            options: opts,
+            readOnly: Boolean(a.readOnly),
+          });
+        }
+      }
+    } catch {
+      // Skip malformed widget annotations on page
+    }
+  }
+
   return {
     proxy,
     pageCount,
     metadata,
     outline,
     attachments,
+    formFields,
+    initialFormValues,
     pageDimensions,
     pagesText,
   };
@@ -265,4 +372,83 @@ export async function exportPageAsImage(
       0.94
     );
   });
+}
+
+/**
+ * Renders any page containing 'redact' annotations into a flat 2x DPI PNG image
+ * with solid black rectangles burned over redacted coordinates so underlying text
+ * and vectors are physically removed when replacing the PDF page.
+ */
+export async function renderRedactedPagesToPng(
+  workingPdfBytes: Uint8Array,
+  annotations: PdfAnnotation[],
+  dpiScale = 2
+): Promise<Record<number, Uint8Array>> {
+  const redactsByPage = new Map<number, PdfAnnotation[]>();
+  for (const ann of annotations) {
+    if (ann.type !== 'redact') continue;
+    const list = redactsByPage.get(ann.pageNumber) ?? [];
+    list.push(ann);
+    redactsByPage.set(ann.pageNumber, list);
+  }
+  if (redactsByPage.size === 0 || typeof document === 'undefined') {
+    return {};
+  }
+
+  const loadingTask = getDocument({
+    data: workingPdfBytes.slice(),
+    cMapUrl: './pdfjs/cmaps/',
+    cMapPacked: true,
+    standardFontDataUrl: './pdfjs/standard_fonts/',
+    iccUrl: './pdfjs/iccs/',
+    wasmUrl: './pdfjs/wasm/',
+  });
+  const proxy = await loadingTask.promise;
+  const output: Record<number, Uint8Array> = {};
+
+  try {
+    for (const [pageNumber, pageRedacts] of redactsByPage.entries()) {
+      if (pageNumber < 1 || pageNumber > proxy.numPages) continue;
+      const page = await proxy.getPage(pageNumber);
+      const viewport = page.getViewport({ scale: dpiScale, rotation: page.rotate });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.floor(viewport.width));
+      canvas.height = Math.max(1, Math.floor(viewport.height));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) continue;
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvas, canvasContext: ctx, viewport }).promise;
+
+      // Burn opaque black redaction bars into raster pixels
+      ctx.fillStyle = '#000000';
+      for (const ann of pageRedacts) {
+        const rects =
+          ann.rects && ann.rects.length > 0
+            ? ann.rects
+            : [{ x: ann.x, y: ann.y, width: ann.width, height: ann.height }];
+        for (const r of rects) {
+          const rx = Math.max(0, Math.floor(r.x * canvas.width));
+          const ry = Math.max(0, Math.floor(r.y * canvas.height));
+          const rw = Math.max(4, Math.ceil(r.width * canvas.width));
+          const rh = Math.max(4, Math.ceil(r.height * canvas.height));
+          ctx.fillRect(rx, ry, rw, rh);
+        }
+      }
+
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob(
+          (b) => (b ? resolve(b) : reject(new Error('Failed to encode redacted page.'))),
+          'image/png'
+        );
+      });
+      output[pageNumber] = new Uint8Array(await blob.arrayBuffer());
+    }
+  } finally {
+    await Promise.resolve(proxy.cleanup?.()).catch(() => {});
+    await Promise.resolve((proxy as any).destroy?.()).catch(() => {});
+  }
+
+  return output;
 }

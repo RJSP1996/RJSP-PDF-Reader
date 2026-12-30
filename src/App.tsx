@@ -1,6 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
-import { AlertCircle, Copy, FileText, Plus, X } from 'lucide-react';
+import {
+  AlertCircle,
+  Copy,
+  EyeOff,
+  FileText,
+  Highlighter,
+  Plus,
+  StickyNote,
+  Strikethrough,
+  Underline,
+  X,
+} from 'lucide-react';
 import {
   DEFAULT_SETTINGS,
   type AccentColorId,
@@ -8,6 +19,7 @@ import {
   type OpenDocumentTab,
   type PageFilterMode,
   type PdfAnnotation,
+  type PdfRect,
   type ReaderSettings,
   type RecentFileEntry,
   type SearchMatch,
@@ -18,8 +30,10 @@ import {
 import {
   buildPageRows,
   clampZoom,
+  computeBoundingRect,
   computeFitScale,
   computeVisiblePageWindow,
+  mergeLineRects,
   searchPagesText,
   stepZoom,
 } from './engine/pdfUtils';
@@ -125,7 +139,7 @@ export default function App() {
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showSignatureModal, setShowSignatureModal] = useState(false);
   const [pageToolsInitialTab, setPageToolsInitialTab] = useState<
-    'organize' | 'merge' | 'split' | 'create' | null
+    'organize' | 'merge' | 'split' | 'create' | 'watermark' | 'privacy' | null
   >(null);
   const [passwordPrompt, setPasswordPrompt] = useState<{
     fileName: string;
@@ -137,6 +151,18 @@ export default function App() {
   const [dragOver, setDragOver] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [selectionFloatingText, setSelectionFloatingText] = useState<string>('');
+  const [selectionSnap, setSelectionSnap] = useState<{
+    pageNumber: number;
+    rects: PdfRect[];
+  } | null>(null);
+  const [isPanning, setIsPanning] = useState(false);
+  const [spacePanning, setSpacePanning] = useState(false);
+  const panRef = useRef<{
+    startX: number;
+    startY: number;
+    scrollLeft: number;
+    scrollTop: number;
+  } | null>(null);
   const [buildKitProgress, setBuildKitProgress] = useState<string | null>(null);
   const buildKitSizeLabel = formatArchiveSize(BUILD_KIT_MANIFEST.byteLength);
 
@@ -311,6 +337,8 @@ export default function App() {
           bookmarks: embedded?.bookmarks ?? [],
           outline: loaded.outline,
           attachments: loaded.attachments,
+          formFields: loaded.formFields,
+          formValues: loaded.initialFormValues,
           metadata: loaded.metadata,
           dirty: false,
           loading: false,
@@ -363,6 +391,8 @@ export default function App() {
           bookmarks: [],
           outline: [],
           attachments: [],
+          formFields: [],
+          formValues: {},
           metadata: {
             title: fileName,
             author: '',
@@ -527,6 +557,7 @@ export default function App() {
           annotations: tab.annotations,
           bookmarks: tab.bookmarks,
           pageRotations: tab.pageRotations,
+          formValues: tab.formValues,
         });
         const res = await desktopBridge.savePdfDialog(
           tab.fileName,
@@ -785,6 +816,61 @@ export default function App() {
     [activeDoc, commitAddAnnotation, showNotice]
   );
 
+  const handleInsertStamp = useCallback(
+    (label: string, color: string, includeDate: boolean) => {
+      if (!activeDoc) return;
+      const id = `stamp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const today = new Date().toLocaleDateString('en-US', {
+        year: 'numeric',
+        month: 'short',
+        day: '2-digit',
+      });
+      const ann: PdfAnnotation = {
+        id,
+        pageNumber: activeDoc.currentPage,
+        type: 'stamp',
+        color,
+        opacity: 0.92,
+        strokeWidth: 2,
+        x: 0.34,
+        y: 0.18,
+        width: 0.28,
+        height: 0.08,
+        stampLabel: label.toUpperCase(),
+        stampSubtext: includeDate ? `RJSP Reader · ${today}` : undefined,
+        author: 'RJSP User',
+        createdAt: new Date().toISOString(),
+      };
+      commitAddAnnotation(ann);
+      setActiveTool('select');
+      setShowAnnotationBar(true);
+      setSelectedAnnotationId(id);
+      showNotice(`Placed ${label.toUpperCase()} stamp — drag or resize to adjust`);
+    },
+    [activeDoc, commitAddAnnotation, showNotice]
+  );
+
+  const handleChangeFormValue = useCallback(
+    (fieldName: string, value: string | boolean) => {
+      if (!activeDoc) return;
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.id === activeDoc.id
+            ? {
+                ...t,
+                dirty: true,
+                formValues: {
+                  ...t.formValues,
+                  [fieldName]: value,
+                },
+              }
+            : t
+        )
+      );
+    },
+    [activeDoc]
+  );
+
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -905,15 +991,174 @@ export default function App() {
     goToPage,
   ]);
 
-  // Text selection detection for quick "Copy Selected Text" bar
+  // Spacebar hold for quick Hand Panning
+  useEffect(() => {
+    const isInputFocused = (el: HTMLElement | null) =>
+      Boolean(
+        el &&
+          (el.tagName === 'INPUT' ||
+            el.tagName === 'TEXTAREA' ||
+            el.tagName === 'SELECT' ||
+            el.isContentEditable)
+      );
+
+    const onKeyDownSpace = (e: KeyboardEvent) => {
+      if (e.code === 'Space' && activeDoc && !isPresenting && !isInputFocused(e.target as HTMLElement | null)) {
+        e.preventDefault();
+        setSpacePanning(true);
+      }
+    };
+    const onKeyUpSpace = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        setSpacePanning(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDownSpace);
+    window.addEventListener('keyup', onKeyUpSpace);
+    return () => {
+      window.removeEventListener('keydown', onKeyDownSpace);
+      window.removeEventListener('keyup', onKeyUpSpace);
+    };
+  }, [activeDoc, isPresenting]);
+
+  // Hand tool / Space / Middle-click drag panning listeners
+  useEffect(() => {
+    const onPointerMove = (e: PointerEvent) => {
+      const pan = panRef.current;
+      const el = viewportRef.current;
+      if (!pan || !el) return;
+      el.scrollLeft = pan.scrollLeft - (e.clientX - pan.startX);
+      el.scrollTop = pan.scrollTop - (e.clientY - pan.startY);
+    };
+    const onPointerUp = () => {
+      if (!panRef.current) return;
+      panRef.current = null;
+      setIsPanning(false);
+    };
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+    };
+  }, []);
+
+  // Text selection detection for quick Copy + Snapped Markup floating bar
   useEffect(() => {
     const onSelectionChange = () => {
-      const sel = window.getSelection()?.toString().trim() || '';
-      setSelectionFloatingText(sel);
+      const sel = window.getSelection();
+      const text = sel?.toString().trim() || '';
+      setSelectionFloatingText(text);
+
+      if (!sel || sel.isCollapsed || !text || sel.rangeCount === 0) {
+        setSelectionSnap(null);
+        return;
+      }
+
+      const range = sel.getRangeAt(0);
+      const ancestor =
+        range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE
+          ? (range.commonAncestorContainer as HTMLElement)
+          : range.commonAncestorContainer.parentElement;
+      const pageEl = ancestor?.closest?.('[data-page-number]') as HTMLElement | null;
+      if (!pageEl) {
+        setSelectionSnap(null);
+        return;
+      }
+
+      const pageNumber = Number.parseInt(pageEl.dataset.pageNumber || '0', 10);
+      const pageRect = pageEl.getBoundingClientRect();
+      if (!Number.isFinite(pageNumber) || pageNumber <= 0 || pageRect.width <= 0 || pageRect.height <= 0) {
+        setSelectionSnap(null);
+        return;
+      }
+
+      const rawRects: PdfRect[] = [];
+      for (const cr of Array.from(range.getClientRects())) {
+        const left = Math.max(cr.left, pageRect.left);
+        const right = Math.min(cr.right, pageRect.right);
+        const top = Math.max(cr.top, pageRect.top);
+        const bottom = Math.min(cr.bottom, pageRect.bottom);
+        if (right - left < 2 || bottom - top < 2) continue;
+        rawRects.push({
+          x: (left - pageRect.left) / pageRect.width,
+          y: (top - pageRect.top) / pageRect.height,
+          width: (right - left) / pageRect.width,
+          height: (bottom - top) / pageRect.height,
+        });
+      }
+
+      const merged = mergeLineRects(rawRects);
+      setSelectionSnap(merged.length > 0 ? { pageNumber, rects: merged } : null);
     };
     document.addEventListener('selectionchange', onSelectionChange);
     return () => document.removeEventListener('selectionchange', onSelectionChange);
   }, []);
+
+  const applySelectionQuickMarkup = useCallback(
+    (type: 'highlight' | 'underline' | 'strikethrough' | 'note' | 'redact') => {
+      if (!activeDoc || !selectionSnap || selectionSnap.rects.length === 0) return;
+      const bounds = computeBoundingRect(selectionSnap.rects);
+      const id = `ann-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const lastRect = selectionSnap.rects[selectionSnap.rects.length - 1];
+      const ann: PdfAnnotation =
+        type === 'note'
+          ? {
+              id,
+              pageNumber: selectionSnap.pageNumber,
+              type: 'note',
+              color: annotationColor,
+              opacity: annotationOpacity,
+              strokeWidth: annotationStroke,
+              x: Math.min(0.95, lastRect.x + lastRect.width + 0.008),
+              y: lastRect.y,
+              width: 0.035,
+              height: 0.035,
+              text: selectionFloatingText.slice(0, 200),
+              author: 'RJSP User',
+              createdAt: new Date().toISOString(),
+            }
+          : {
+              id,
+              pageNumber: selectionSnap.pageNumber,
+              type,
+              color: type === 'redact' ? '#111827' : annotationColor,
+              opacity: type === 'redact' ? 1 : annotationOpacity,
+              strokeWidth: annotationStroke,
+              x: bounds.x,
+              y: bounds.y,
+              width: bounds.width,
+              height: bounds.height,
+              rects: selectionSnap.rects,
+              text: type === 'redact' ? 'Redacted text' : selectionFloatingText.slice(0, 140),
+              author: 'RJSP User',
+              createdAt: new Date().toISOString(),
+            };
+
+      commitAddAnnotation(ann);
+      setSelectedAnnotationId(id);
+      window.getSelection()?.removeAllRanges();
+      setSelectionFloatingText('');
+      setSelectionSnap(null);
+      showNotice(
+        type === 'note'
+          ? `Added sticky note on page ${selectionSnap.pageNumber}`
+          : type === 'redact'
+          ? `Marked selection for redaction on page ${selectionSnap.pageNumber}`
+          : `Applied ${type} to selected text`
+      );
+    },
+    [
+      activeDoc,
+      selectionSnap,
+      selectionFloatingText,
+      annotationColor,
+      annotationOpacity,
+      annotationStroke,
+      commitAddAnnotation,
+      showNotice,
+    ]
+  );
 
   // Scroll tracking in continuous mode to keep currentPage synced
   const handleViewportScroll = () => {
@@ -1136,6 +1381,7 @@ export default function App() {
         searchCaseSensitive={searchCaseSensitive}
         searchMatchIndex={searchMatchIdx}
         searchTotalMatches={searchMatches.length}
+        searchMatches={searchMatches}
         onOpenFile={handleTriggerOpenFile}
         onSave={() => activeDoc && saveDocument(activeDoc, false)}
         onSaveAs={() => activeDoc && saveDocument(activeDoc, true)}
@@ -1183,6 +1429,7 @@ export default function App() {
         onUndo={handleUndo}
         onRedo={handleRedo}
         onOpenSignatureModal={() => setShowSignatureModal(true)}
+        onInsertStamp={handleInsertStamp}
         onSelectTool={setActiveTool}
         onChangeAnnotationColor={setAnnotationColor}
         onChangeAnnotationOpacity={setAnnotationOpacity}
@@ -1193,6 +1440,12 @@ export default function App() {
         onSearchQueryChange={setSearchQuery}
         onToggleCaseSensitive={() => setSearchCaseSensitive((s) => !s)}
         onSearchNavigate={navigateSearch}
+        onSelectSearchMatch={(idx) => {
+          if (idx >= 0 && idx < searchMatches.length) {
+            setSearchMatchIdx(idx);
+            goToPage(searchMatches[idx].pageNumber);
+          }
+        }}
       />
 
       {showReadAloud && activeDoc && !activeDoc.error && (
@@ -1232,6 +1485,22 @@ export default function App() {
                 )
               );
               showNotice(`Bookmarked page ${activeDoc.currentPage}`);
+            }}
+            onRenameBookmark={(bmId, newLabel) => {
+              setTabs((prev) =>
+                prev.map((t) =>
+                  t.id === activeDoc.id
+                    ? {
+                        ...t,
+                        dirty: true,
+                        bookmarks: t.bookmarks.map((b) =>
+                          b.id === bmId ? { ...b, label: newLabel } : b
+                        ),
+                      }
+                    : t
+                )
+              );
+              showNotice('Bookmark renamed');
             }}
             onDeleteBookmark={(bmId) => {
               setTabs((prev) =>
@@ -1289,14 +1558,36 @@ export default function App() {
             ref={viewportRef}
             onScroll={handleViewportScroll}
             onWheel={handleWheel}
+            onPointerDown={(e) => {
+              const shouldPan =
+                e.button === 1 || ((activeTool === 'hand' || spacePanning) && e.button === 0);
+              if (!shouldPan || !viewportRef.current) return;
+              e.preventDefault();
+              panRef.current = {
+                startX: e.clientX,
+                startY: e.clientY,
+                scrollLeft: viewportRef.current.scrollLeft,
+                scrollTop: viewportRef.current.scrollTop,
+              };
+              setIsPanning(true);
+            }}
             onClick={() => setSelectedAnnotationId(null)}
             data-testid="pdf-viewport"
-            className="print-only-container relative flex-1 overflow-auto bg-[#e2e5eb] p-6 dark:bg-[#14161a]"
+            className={`print-only-container relative flex-1 overflow-auto bg-[#e2e5eb] p-6 dark:bg-[#14161a] ${
+              isPanning
+                ? 'cursor-grabbing select-none'
+                : activeTool === 'hand' || spacePanning
+                ? 'cursor-grab select-none'
+                : ''
+            }`}
           >
-            {/* Copy Selected Text Floating Pill */}
+            {/* Copy + Quick Markup Selected Text Floating Bar */}
             {selectionFloatingText && (
-              <div className="no-print sticky top-2 z-30 mx-auto mb-2 flex w-fit items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs shadow-lg dark:border-[#39404e] dark:bg-[#242831]">
-                <span className="max-w-[200px] truncate text-slate-600 dark:text-[#b4bac4]">
+              <div
+                className="no-print sticky top-2 z-30 mx-auto mb-2 flex w-fit flex-wrap items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs shadow-lg dark:border-[#39404e] dark:bg-[#242831]"
+                data-testid="selection-quick-bar"
+              >
+                <span className="max-w-[160px] truncate text-slate-600 dark:text-[#b4bac4]">
                   {selectionFloatingText}
                 </span>
                 <button
@@ -1310,6 +1601,56 @@ export default function App() {
                   <Copy className="h-3 w-3" />
                   Copy
                 </button>
+                {selectionSnap && (
+                  <>
+                    <div className="h-3.5 w-px bg-slate-300 dark:bg-[#3a4150]" />
+                    <button
+                      type="button"
+                      onClick={() => applySelectionQuickMarkup('highlight')}
+                      title="Highlight selected text"
+                      className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-amber-400/20 dark:text-[#e2e5ea] cursor-pointer"
+                    >
+                      <Highlighter className="h-3 w-3 text-amber-400" />
+                      Highlight
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applySelectionQuickMarkup('underline')}
+                      title="Underline selected text"
+                      className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-sky-400/20 dark:text-[#e2e5ea] cursor-pointer"
+                    >
+                      <Underline className="h-3 w-3 text-sky-400" />
+                      Underline
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applySelectionQuickMarkup('strikethrough')}
+                      title="Strikethrough selected text"
+                      className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-rose-400/20 dark:text-[#e2e5ea] cursor-pointer"
+                    >
+                      <Strikethrough className="h-3 w-3 text-rose-400" />
+                      Strike
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applySelectionQuickMarkup('note')}
+                      title="Attach sticky note to selection"
+                      className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-emerald-400/20 dark:text-[#e2e5ea] cursor-pointer"
+                    >
+                      <StickyNote className="h-3 w-3 text-emerald-400" />
+                      Note
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applySelectionQuickMarkup('redact')}
+                      title="Mark selected text for redaction"
+                      className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-rose-500 hover:bg-rose-500/15 cursor-pointer"
+                    >
+                      <EyeOff className="h-3 w-3" />
+                      Redact
+                    </button>
+                  </>
+                )}
               </div>
             )}
 
@@ -1337,13 +1678,18 @@ export default function App() {
                               ? pageNum === activeDoc.currentPage
                               : visibleWindow.has(pageNum)
                           }
-                          activeTool={activeTool}
+                          activeTool={spacePanning ? 'hand' : activeTool}
                           annotationColor={annotationColor}
                           annotationOpacity={annotationOpacity}
                           annotationStroke={annotationStroke}
                           annotations={activeDoc.annotations.filter(
                             (a) => a.pageNumber === pageNum
                           )}
+                          formFields={activeDoc.formFields.filter(
+                            (f) => f.pageNumber === pageNum
+                          )}
+                          formValues={activeDoc.formValues}
+                          onChangeFormValue={handleChangeFormValue}
                           selectedAnnotationId={selectedAnnotationId}
                           searchQuery={showSearchBar ? searchQuery : ''}
                           searchCaseSensitive={searchCaseSensitive}
@@ -1444,6 +1790,7 @@ export default function App() {
       {pageToolsInitialTab && (
         <PageToolsModal
           activeDoc={activeDoc}
+          proxy={activeProxy}
           initialTab={pageToolsInitialTab}
           onClose={() => setPageToolsInitialTab(null)}
           onReplaceActiveDocBytes={async (newBytes, newFileName) => {

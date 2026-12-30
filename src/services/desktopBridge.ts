@@ -165,7 +165,7 @@ export const desktopBridge: DesktopBridgeApi = {
     return isDesktopRuntime();
   },
   get appVersion() {
-    return (typeof window !== 'undefined' && window.rjspDesktop?.appVersion) || '1.1.1';
+    return (typeof window !== 'undefined' && window.rjspDesktop?.appVersion) || '1.3.0';
   },
   get platform() {
     return (typeof window !== 'undefined' && window.rjspDesktop?.platform) || 'web-preview';

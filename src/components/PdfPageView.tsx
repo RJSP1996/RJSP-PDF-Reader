@@ -1,8 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { TextLayer, type PDFDocumentProxy } from 'pdfjs-dist';
 import { StickyNote, X } from 'lucide-react';
-import type { AnnotationTool, PageFilterMode, PdfAnnotation, PdfPoint } from '../types/pdf';
-import { clampNormCoord } from '../engine/pdfUtils';
+import type {
+  AnnotationTool,
+  PageFilterMode,
+  PdfAnnotation,
+  PdfFormField,
+  PdfPoint,
+  PdfRect,
+} from '../types/pdf';
+import { clampNormCoord, computeBoundingRect, mergeLineRects } from '../engine/pdfUtils';
 import { resizeAnnotation, translateAnnotation } from '../engine/annotationHistory';
 
 interface PdfPageViewProps {
@@ -19,6 +26,8 @@ interface PdfPageViewProps {
   annotationOpacity: number;
   annotationStroke: number;
   annotations: PdfAnnotation[];
+  formFields: PdfFormField[];
+  formValues: Record<string, string | boolean>;
   selectedAnnotationId: string | null;
   searchQuery: string;
   searchCaseSensitive: boolean;
@@ -27,6 +36,7 @@ interface PdfPageViewProps {
   onAddAnnotation: (ann: PdfAnnotation) => void;
   onUpdateAnnotation: (id: string, patch: Partial<PdfAnnotation>, recordHistory?: boolean) => void;
   onDeleteAnnotation: (id: string) => void;
+  onChangeFormValue: (fieldName: string, value: string | boolean) => void;
 }
 
 export const PdfPageView: React.FC<PdfPageViewProps> = ({
@@ -43,6 +53,8 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
   annotationOpacity,
   annotationStroke,
   annotations,
+  formFields,
+  formValues,
   selectedAnnotationId,
   searchQuery,
   searchCaseSensitive,
@@ -51,6 +63,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
   onAddAnnotation,
   onUpdateAnnotation,
   onDeleteAnnotation,
+  onChangeFormValue,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textLayerRef = useRef<HTMLDivElement>(null);
@@ -60,6 +73,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
   const [openNoteId, setOpenNoteId] = useState<string | null>(null);
   const [previewAnn, setPreviewAnn] = useState<PdfAnnotation | null>(null);
   const dragOriginRef = useRef<PdfPoint | null>(null);
+  const snappingTextRef = useRef<boolean>(false);
   const transformRef = useRef<{
     mode: 'move' | 'resize';
     origAnn: PdfAnnotation;
@@ -182,7 +196,88 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
     };
   };
 
-  const isDrawingTool = activeTool !== 'select' && activeTool !== 'hand' && activeTool !== 'signature';
+  const isTextMarkupTool =
+    activeTool === 'highlight' || activeTool === 'underline' || activeTool === 'strikethrough';
+  const isDrawingTool =
+    activeTool !== 'select' &&
+    activeTool !== 'hand' &&
+    activeTool !== 'signature' &&
+    activeTool !== 'stamp';
+
+  const commitSnappedTextSelection = () => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !overlayRef.current || !textLayerRef.current) return false;
+    const selectedText = sel.toString().trim();
+    if (!selectedText) return false;
+
+    const overlayRect = overlayRef.current.getBoundingClientRect();
+    if (overlayRect.width <= 0 || overlayRect.height <= 0) return false;
+
+    const rawRects: PdfRect[] = [];
+    for (let i = 0; i < sel.rangeCount; i++) {
+      const range = sel.getRangeAt(i);
+      if (
+        !textLayerRef.current.contains(range.commonAncestorContainer) &&
+        !range.intersectsNode(textLayerRef.current)
+      ) {
+        continue;
+      }
+      const clientRects = Array.from(range.getClientRects());
+      for (const cr of clientRects) {
+        // Intersect with this page's overlay bounds
+        const left = Math.max(cr.left, overlayRect.left);
+        const right = Math.min(cr.right, overlayRect.right);
+        const top = Math.max(cr.top, overlayRect.top);
+        const bottom = Math.min(cr.bottom, overlayRect.bottom);
+        if (right - left < 2 || bottom - top < 2) continue;
+
+        rawRects.push({
+          x: (left - overlayRect.left) / overlayRect.width,
+          y: (top - overlayRect.top) / overlayRect.height,
+          width: (right - left) / overlayRect.width,
+          height: (bottom - top) / overlayRect.height,
+        });
+      }
+    }
+
+    const lineRects = mergeLineRects(rawRects);
+    if (lineRects.length === 0) return false;
+
+    const bounds = computeBoundingRect(lineRects);
+    const id = `ann-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const created: PdfAnnotation = {
+      id,
+      pageNumber,
+      type: activeTool as 'highlight' | 'underline' | 'strikethrough',
+      color: annotationColor,
+      opacity: annotationOpacity,
+      strokeWidth: annotationStroke,
+      x: bounds.x,
+      y: bounds.y,
+      width: bounds.width,
+      height: bounds.height,
+      rects: lineRects,
+      text: selectedText.slice(0, 140),
+      author: 'RJSP User',
+      createdAt: new Date().toISOString(),
+    };
+    sel.removeAllRanges();
+    onAddAnnotation(created);
+    onSelectAnnotation(id);
+    return true;
+  };
+
+  useEffect(() => {
+    const onWindowPointerUp = () => {
+      if (!snappingTextRef.current) return;
+      snappingTextRef.current = false;
+      if (isTextMarkupTool) {
+        commitSnappedTextSelection();
+      }
+    };
+    window.addEventListener('pointerup', onWindowPointerUp);
+    return () => window.removeEventListener('pointerup', onWindowPointerUp);
+  });
 
   const startTransform = (
     e: React.PointerEvent,
@@ -205,6 +300,16 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!isDrawingTool || e.button !== 0) return;
+
+    // For highlight/underline/strikethrough over selectable text spans, let native text selection run and snap on pointerup
+    if (isTextMarkupTool) {
+      const targetEl = e.target as HTMLElement | null;
+      if (targetEl?.closest?.('.pdf-text-layer span')) {
+        snappingTextRef.current = true;
+        return;
+      }
+    }
+
     e.preventDefault();
     const pt = toNormPoint(e);
 
@@ -219,9 +324,9 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
         strokeWidth: annotationStroke,
         x: pt.x,
         y: pt.y,
-        width: activeTool === 'text' ? 0.24 : 0.035,
-        height: activeTool === 'text' ? 0.06 : 0.035,
-        text: activeTool === 'note' ? 'Review comment' : 'Annotation note',
+        width: activeTool === 'text' ? 0.28 : 0.035,
+        height: activeTool === 'text' ? 0.09 : 0.035,
+        text: activeTool === 'note' ? 'Review comment' : 'Double-click or type multi-line note...',
         author: 'RJSP User',
         createdAt: new Date().toISOString(),
       };
@@ -381,61 +486,85 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
     const wPct = ann.width * 100;
     const hPct = ann.height * 100;
 
+    const markupRects =
+      ann.rects && ann.rects.length > 0
+        ? ann.rects
+        : [{ x: ann.x, y: ann.y, width: ann.width, height: ann.height }];
+
     switch (ann.type) {
       case 'highlight':
         return (
-          <rect
+          <g
             key={ann.id}
-            x={`${xPct}%`}
-            y={`${yPct}%`}
-            width={`${wPct}%`}
-            height={`${hPct}%`}
-            fill={ann.color}
-            fillOpacity={Math.min(0.42, ann.opacity)}
-            stroke={isSelected ? '#ffffff' : 'none'}
-            strokeWidth={isSelected ? 0.35 : 0}
             className="pointer-events-auto cursor-pointer"
             onClick={(e) => {
               e.stopPropagation();
               onSelectAnnotation(ann.id);
             }}
-          />
+          >
+            {markupRects.map((r, rIdx) => (
+              <rect
+                key={`${ann.id}-r${rIdx}`}
+                x={`${r.x * 100}%`}
+                y={`${r.y * 100}%`}
+                width={`${r.width * 100}%`}
+                height={`${r.height * 100}%`}
+                rx="0.25%"
+                fill={ann.color}
+                fillOpacity={Math.min(0.42, ann.opacity)}
+                stroke={isSelected ? '#ffffff' : 'none'}
+                strokeWidth={isSelected ? 0.35 : 0}
+              />
+            ))}
+          </g>
         );
       case 'underline':
         return (
-          <line
+          <g
             key={ann.id}
-            x1={`${xPct}%`}
-            y1={`${yPct + hPct}%`}
-            x2={`${xPct + wPct}%`}
-            y2={`${yPct + hPct}%`}
-            stroke={ann.color}
-            strokeOpacity={ann.opacity}
-            strokeWidth={Math.max(0.35, strokeW)}
             className="pointer-events-auto cursor-pointer"
             onClick={(e) => {
               e.stopPropagation();
               onSelectAnnotation(ann.id);
             }}
-          />
+          >
+            {markupRects.map((r, rIdx) => (
+              <line
+                key={`${ann.id}-r${rIdx}`}
+                x1={`${r.x * 100}%`}
+                y1={`${(r.y + r.height) * 100}%`}
+                x2={`${(r.x + r.width) * 100}%`}
+                y2={`${(r.y + r.height) * 100}%`}
+                stroke={ann.color}
+                strokeOpacity={ann.opacity}
+                strokeWidth={Math.max(0.35, strokeW)}
+              />
+            ))}
+          </g>
         );
       case 'strikethrough':
         return (
-          <line
+          <g
             key={ann.id}
-            x1={`${xPct}%`}
-            y1={`${yPct + hPct / 2}%`}
-            x2={`${xPct + wPct}%`}
-            y2={`${yPct + hPct / 2}%`}
-            stroke={ann.color}
-            strokeOpacity={ann.opacity}
-            strokeWidth={Math.max(0.35, strokeW)}
             className="pointer-events-auto cursor-pointer"
             onClick={(e) => {
               e.stopPropagation();
               onSelectAnnotation(ann.id);
             }}
-          />
+          >
+            {markupRects.map((r, rIdx) => (
+              <line
+                key={`${ann.id}-r${rIdx}`}
+                x1={`${r.x * 100}%`}
+                y1={`${(r.y + r.height / 2) * 100}%`}
+                x2={`${(r.x + r.width) * 100}%`}
+                y2={`${(r.y + r.height / 2) * 100}%`}
+                stroke={ann.color}
+                strokeOpacity={ann.opacity}
+                strokeWidth={Math.max(0.35, strokeW)}
+              />
+            ))}
+          </g>
         );
       case 'rectangle':
         return (
@@ -542,6 +671,32 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
           />
         );
       }
+      case 'redact':
+        return (
+          <g
+            key={ann.id}
+            className="pointer-events-auto cursor-pointer"
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelectAnnotation(ann.id);
+            }}
+          >
+            {markupRects.map((r, rIdx) => (
+              <rect
+                key={`${ann.id}-r${rIdx}`}
+                x={`${r.x * 100}%`}
+                y={`${r.y * 100}%`}
+                width={`${r.width * 100}%`}
+                height={`${r.height * 100}%`}
+                fill="#090b0f"
+                fillOpacity={Math.max(0.82, ann.opacity)}
+                stroke={isSelected ? '#ffffff' : '#ef4444'}
+                strokeWidth={isSelected ? 0.45 : 0.3}
+                strokeDasharray="1.2 0.7"
+              />
+            ))}
+          </g>
+        );
       default:
         return null;
     }
@@ -580,17 +735,24 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
       {/* Selectable Text Layer */}
       <div
         ref={textLayerRef}
-        className={`pdf-text-layer ${isDrawingTool || activeTool === 'hand' ? 'pointer-events-none' : 'pointer-events-auto'}`}
+        onPointerDown={isTextMarkupTool ? handlePointerDown : undefined}
+        onPointerMove={isTextMarkupTool ? handlePointerMove : undefined}
+        onPointerUp={isTextMarkupTool ? handlePointerUp : undefined}
+        className={`pdf-text-layer ${
+          activeTool === 'select' || isTextMarkupTool
+            ? 'pointer-events-auto'
+            : 'pointer-events-none'
+        } ${isTextMarkupTool ? 'cursor-text' : ''}`}
       />
 
       {/* Interactive SVG & Note Annotation Layer */}
       <div
         ref={overlayRef}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
+        onPointerDown={!isTextMarkupTool ? handlePointerDown : undefined}
+        onPointerMove={!isTextMarkupTool ? handlePointerMove : undefined}
+        onPointerUp={!isTextMarkupTool ? handlePointerUp : undefined}
         className={`absolute inset-0 z-10 ${
-          isDrawingTool
+          isDrawingTool && !isTextMarkupTool
             ? 'cursor-crosshair pointer-events-auto'
             : activeTool === 'hand'
             ? 'cursor-grab pointer-events-none'
@@ -631,6 +793,154 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
             </div>
           ))}
 
+        {/* Interactive AcroForm Fields Layer */}
+        {formFields.length > 0 && !isDrawingTool && activeTool !== 'hand' && (
+          <div className="pointer-events-none absolute inset-0 z-12" data-testid="pdf-form-layer">
+            {formFields.map((ff) => {
+              const curVal =
+                ff.fieldName in formValues ? formValues[ff.fieldName] : ff.value;
+              const style: React.CSSProperties = {
+                left: `${ff.rect.x * 100}%`,
+                top: `${ff.rect.y * 100}%`,
+                width: `${ff.rect.width * 100}%`,
+                height: `${ff.rect.height * 100}%`,
+              };
+
+              if (ff.fieldType === 'checkbox') {
+                return (
+                  <label
+                    key={ff.id}
+                    style={style}
+                    onClick={(e) => e.stopPropagation()}
+                    className="pointer-events-auto absolute flex items-center justify-center rounded-[2px] bg-sky-500/12 ring-1 ring-sky-500/35 hover:bg-sky-500/20 cursor-pointer"
+                    title={ff.fieldName}
+                  >
+                    <input
+                      type="checkbox"
+                      disabled={ff.readOnly}
+                      checked={Boolean(curVal)}
+                      onChange={(e) => onChangeFormValue(ff.fieldName, e.target.checked)}
+                      aria-label={ff.fieldName}
+                      className="h-3.5 w-3.5 accent-[var(--accent-color)] cursor-pointer"
+                    />
+                  </label>
+                );
+              }
+
+              if (ff.fieldType === 'radio') {
+                const exportVal = ff.exportValue || 'On';
+                return (
+                  <label
+                    key={ff.id}
+                    style={style}
+                    onClick={(e) => e.stopPropagation()}
+                    className="pointer-events-auto absolute flex items-center justify-center rounded-full bg-sky-500/12 ring-1 ring-sky-500/35 hover:bg-sky-500/20 cursor-pointer"
+                    title={`${ff.fieldName}: ${exportVal}`}
+                  >
+                    <input
+                      type="radio"
+                      name={`acro-${ff.fieldName}`}
+                      disabled={ff.readOnly}
+                      checked={String(curVal) === exportVal}
+                      onChange={() => onChangeFormValue(ff.fieldName, exportVal)}
+                      aria-label={`${ff.fieldName} ${exportVal}`}
+                      className="h-3.5 w-3.5 accent-[var(--accent-color)] cursor-pointer"
+                    />
+                  </label>
+                );
+              }
+
+              if (ff.fieldType === 'select') {
+                return (
+                  <select
+                    key={ff.id}
+                    style={style}
+                    disabled={ff.readOnly}
+                    value={String(curVal ?? '')}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={(e) => onChangeFormValue(ff.fieldName, e.target.value)}
+                    aria-label={ff.fieldName}
+                    className="pointer-events-auto absolute rounded-[2px] border border-sky-500/45 bg-sky-50/90 px-1 text-[11px] text-slate-900 focus:border-[var(--accent-color)] focus:bg-white focus:outline-none"
+                  >
+                    {(ff.options || []).map((opt) => (
+                      <option key={opt} value={opt}>
+                        {opt}
+                      </option>
+                    ))}
+                  </select>
+                );
+              }
+
+              return ff.multiline ? (
+                <textarea
+                  key={ff.id}
+                  style={style}
+                  disabled={ff.readOnly}
+                  value={String(curVal ?? '')}
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={(e) => onChangeFormValue(ff.fieldName, e.target.value)}
+                  aria-label={ff.fieldName}
+                  title={ff.fieldName}
+                  className="pointer-events-auto absolute resize-none rounded-[2px] border border-sky-500/40 bg-sky-50/85 px-1.5 py-0.5 text-[11px] leading-tight text-slate-900 focus:border-[var(--accent-color)] focus:bg-white focus:outline-none"
+                />
+              ) : (
+                <input
+                  key={ff.id}
+                  type="text"
+                  style={style}
+                  disabled={ff.readOnly}
+                  value={String(curVal ?? '')}
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={(e) => onChangeFormValue(ff.fieldName, e.target.value)}
+                  aria-label={ff.fieldName}
+                  title={ff.fieldName}
+                  className="pointer-events-auto absolute rounded-[2px] border border-sky-500/40 bg-sky-50/85 px-1.5 text-[11px] text-slate-900 focus:border-[var(--accent-color)] focus:bg-white focus:outline-none"
+                />
+              );
+            })}
+          </div>
+        )}
+
+        {/* Rubber Stamp Badges */}
+        {allAnnotations
+          .filter((a) => a.type === 'stamp')
+          .map((ann) => (
+            <div
+              key={ann.id}
+              style={{
+                left: `${ann.x * 100}%`,
+                top: `${ann.y * 100}%`,
+                width: `${ann.width * 100}%`,
+                height: `${ann.height * 100}%`,
+                color: ann.color,
+                borderColor: ann.color,
+                opacity: ann.opacity,
+              }}
+              onPointerDown={(e) => startTransform(e, ann, 'move')}
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelectAnnotation(ann.id);
+              }}
+              data-testid={`rubber-stamp-${ann.id}`}
+              className="pointer-events-auto absolute z-15 flex flex-col items-center justify-center rounded border-2 px-2 py-1 text-center select-none cursor-move"
+            >
+              <span
+                className="w-full truncate font-display text-xs font-extrabold tracking-widest uppercase sm:text-sm"
+                style={{ color: ann.color }}
+              >
+                {ann.stampLabel || ann.text || 'APPROVED'}
+              </span>
+              {ann.stampSubtext && (
+                <span
+                  className="w-full truncate font-mono-tabular text-[9px] font-medium opacity-85"
+                  style={{ color: ann.color }}
+                >
+                  {ann.stampSubtext}
+                </span>
+              )}
+            </div>
+          ))}
+
         {/* Signature Image Stamps */}
         {allAnnotations
           .filter((a) => a.type === 'signature' && a.imageDataUrl)
@@ -660,7 +970,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
             </div>
           ))}
 
-        {/* Sticky Note & Text Comment Overlays */}
+        {/* Sticky Note & Multi-line Text Box Overlays */}
         {allAnnotations
           .filter((a) => a.type === 'note' || a.type === 'text')
           .map((ann) => {
@@ -673,6 +983,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
                     left: `${ann.x * 100}%`,
                     top: `${ann.y * 100}%`,
                     width: `${Math.max(14, ann.width * 100)}%`,
+                    height: `${Math.max(4, ann.height * 100)}%`,
                     color: ann.color,
                     opacity: ann.opacity,
                   }}
@@ -680,16 +991,16 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
                     e.stopPropagation();
                     onSelectAnnotation(ann.id);
                   }}
-                  className={`pointer-events-auto absolute z-25 rounded px-1.5 py-0.5 text-xs font-medium cursor-text ${
-                    isSelected ? 'bg-black/10 ring-1 ring-[var(--accent-color)]' : 'hover:bg-black/5'
+                  className={`pointer-events-auto absolute z-25 rounded px-1.5 py-1 text-xs font-medium cursor-text ${
+                    isSelected ? 'bg-white/75 ring-1 ring-[var(--accent-color)]' : 'hover:bg-white/40'
                   }`}
                 >
-                  <input
-                    type="text"
+                  <textarea
                     value={ann.text || ''}
                     onChange={(e) => onUpdateAnnotation(ann.id, { text: e.target.value })}
-                    aria-label="Edit text comment"
-                    className="w-full bg-transparent text-xs font-semibold focus:outline-none"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    aria-label="Edit multi-line text comment"
+                    className="h-full w-full resize-none bg-transparent text-xs leading-snug font-semibold focus:outline-none"
                     style={{ color: ann.color }}
                   />
                 </div>

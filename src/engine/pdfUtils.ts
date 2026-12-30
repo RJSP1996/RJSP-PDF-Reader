@@ -1,4 +1,4 @@
-import type { SearchMatch, ViewMode, ZoomPreset } from '../types/pdf';
+import type { PdfAnnotation, PdfRect, SearchMatch, ViewMode, ZoomPreset } from '../types/pdf';
 
 export const MIN_ZOOM = 0.25; // 25%
 export const MAX_ZOOM = 64.0; // 6400%
@@ -241,3 +241,120 @@ export function clampWindowBounds(
   const y = Math.min(maxY, Math.max(workArea.y, saved.y));
   return { x, y, width, height };
 }
+
+/**
+ * Merges fragmented browser selection client rects on the same visual line
+ * into clean per-line normalized rectangles (0..1).
+ */
+export function mergeLineRects(rawRects: PdfRect[]): PdfRect[] {
+  const valid = rawRects
+    .map((r) => ({
+      x: clampNormCoord(r.x),
+      y: clampNormCoord(r.y),
+      width: Math.max(0, Math.min(1 - clampNormCoord(r.x), r.width)),
+      height: Math.max(0, Math.min(1 - clampNormCoord(r.y), r.height)),
+    }))
+    .filter((r) => r.width >= 0.002 && r.height >= 0.002);
+
+  if (valid.length === 0) return [];
+
+  // Sort top-to-bottom, then left-to-right
+  valid.sort((a, b) => (Math.abs(a.y - b.y) < 0.006 ? a.x - b.x : a.y - b.y));
+
+  const merged: PdfRect[] = [];
+  for (const r of valid) {
+    const prev = merged[merged.length - 1];
+    if (prev) {
+      const prevMidY = prev.y + prev.height / 2;
+      const curMidY = r.y + r.height / 2;
+      const sameLine = Math.abs(prevMidY - curMidY) <= Math.max(prev.height, r.height) * 0.55;
+      const closeHoriz = r.x <= prev.x + prev.width + 0.018;
+      if (sameLine && closeHoriz) {
+        const minX = Math.min(prev.x, r.x);
+        const minY = Math.min(prev.y, r.y);
+        const maxX = Math.max(prev.x + prev.width, r.x + r.width);
+        const maxY = Math.max(prev.y + prev.height, r.y + r.height);
+        prev.x = minX;
+        prev.y = minY;
+        prev.width = maxX - minX;
+        prev.height = maxY - minY;
+        continue;
+      }
+    }
+    merged.push({ ...r });
+  }
+  return merged;
+}
+
+export function computeBoundingRect(rects: PdfRect[]): PdfRect {
+  if (rects.length === 0) return { x: 0, y: 0, width: 0.01, height: 0.01 };
+  let minX = rects[0].x;
+  let minY = rects[0].y;
+  let maxX = rects[0].x + rects[0].width;
+  let maxY = rects[0].y + rects[0].height;
+  for (let i = 1; i < rects.length; i++) {
+    const r = rects[i];
+    if (r.x < minX) minX = r.x;
+    if (r.y < minY) minY = r.y;
+    if (r.x + r.width > maxX) maxX = r.x + r.width;
+    if (r.y + r.height > maxY) maxY = r.y + r.height;
+  }
+  return {
+    x: clampNormCoord(minX),
+    y: clampNormCoord(minY),
+    width: Math.max(0.005, maxX - minX),
+    height: Math.max(0.005, maxY - minY),
+  };
+}
+
+export function exportAnnotationsToMarkdown(
+  fileName: string,
+  pageCount: number,
+  annotations: PdfAnnotation[]
+): string {
+  const lines: string[] = [
+    `# Annotation Summary: ${fileName}`,
+    '',
+    `- **Pages**: ${pageCount}`,
+    `- **Total Annotations**: ${annotations.length}`,
+    `- **Exported**: ${new Date().toISOString().slice(0, 10)}`,
+    '',
+  ];
+
+  if (annotations.length === 0) {
+    lines.push('_No annotations recorded in this document._');
+    return lines.join('\n');
+  }
+
+  const byPage = new Map<number, PdfAnnotation[]>();
+  for (const ann of annotations) {
+    const list = byPage.get(ann.pageNumber) ?? [];
+    list.push(ann);
+    byPage.set(ann.pageNumber, list);
+  }
+
+  const sortedPages = Array.from(byPage.keys()).sort((a, b) => a - b);
+  for (const pageNum of sortedPages) {
+    lines.push(`## Page ${pageNum}`);
+    lines.push('');
+    const pageAnns = byPage.get(pageNum) || [];
+    for (const ann of pageAnns) {
+      const label =
+        ann.type === 'stamp'
+          ? `STAMP: ${ann.stampLabel || 'STAMP'}${ann.stampSubtext ? ` (${ann.stampSubtext})` : ''}`
+          : ann.type.toUpperCase();
+      const content = ann.text?.trim()
+        ? ann.text.trim().replace(/\r?\n/g, ' ')
+        : ann.type === 'redact'
+        ? 'Redacted region'
+        : ann.type === 'signature'
+        ? 'Signature stamp'
+        : `${ann.type} markup`;
+      lines.push(`- **[${label}]** ${content}`);
+    }
+    lines.push('');
+  }
+
+  return lines.join('\n');
+}
+
