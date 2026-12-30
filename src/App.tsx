@@ -67,6 +67,7 @@ import {
   computeVisiblePageWindow,
   exportAnnotationsToMarkdown,
   formatDocumentTextExport,
+  formatPagePaperSize,
   mergeLineRects,
   searchPagesText,
   stepZoom,
@@ -2955,6 +2956,7 @@ export default function App() {
             </button>
           </div>
         ) : (
+          <div className="relative flex min-w-0 flex-1 overflow-hidden">
           <main
             ref={viewportRef}
             onScroll={handleViewportScroll}
@@ -3301,6 +3303,26 @@ export default function App() {
               </div>
             )}
           </main>
+          {!isFullScreen && (() => {
+            const dim = activeDoc.pageDimensions[activeDoc.currentPage - 1] ?? {
+              width: 612,
+              height: 792,
+            };
+            const rot =
+              ((activeDoc.rotation || 0) + (activeDoc.pageRotations[activeDoc.currentPage] ?? 0)) %
+              360;
+            const paper = formatPagePaperSize(dim.width, dim.height, rot);
+            return (
+              <div
+                data-testid="paper-size-overlay"
+                title={paper.detail}
+                className="no-print absolute right-4 bottom-3 z-20 flex items-center gap-1.5 rounded border border-[#c8c8c8] bg-white/90 px-2 py-1 font-mono-tabular text-[11px] font-medium text-[#333333] shadow-md backdrop-blur-sm dark:border-[#474747] dark:bg-[#2b2b2b]/90 dark:text-[#dcdcdc]"
+              >
+                <span>{paper.label}</span>
+              </div>
+            );
+          })()}
+          </div>
         )}
 
         {/* Right Inspector Panel */}

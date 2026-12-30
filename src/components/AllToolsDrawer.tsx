@@ -110,7 +110,7 @@ const GROUPS: Array<{ title: string; items: ToolItem[] }> = [
   {
     title: 'Protect & Redact',
     items: [
-      { id: 'security', label: 'Protect & Unlock', desc: 'RC4 passwords & permissions', icon: Lock, color: '#ef4444', needsDoc: false },
+      { id: 'security', label: 'Protect & Unlock', desc: 'AES-256 & RC4 passwords', icon: Lock, color: '#ef4444', needsDoc: false },
       { id: 'privacy', label: 'Sanitize & Redact', desc: 'Flatten & burn redactions', icon: ShieldCheck, color: '#f43f5e', needsDoc: true },
       { id: 'watermark', label: 'Watermark & #', desc: 'Headers, footers, page numbers', icon: EyeOff, color: '#e879f9', needsDoc: true },
     ],

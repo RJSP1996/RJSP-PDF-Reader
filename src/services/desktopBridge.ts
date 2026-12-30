@@ -210,7 +210,7 @@ export const desktopBridge: DesktopBridgeApi = {
     return isDesktopRuntime();
   },
   get appVersion() {
-    return (typeof window !== 'undefined' && window.rjspDesktop?.appVersion) || '2.1.0';
+    return (typeof window !== 'undefined' && window.rjspDesktop?.appVersion) || '2.2.1';
   },
   get platform() {
     return (typeof window !== 'undefined' && window.rjspDesktop?.platform) || 'web-preview';

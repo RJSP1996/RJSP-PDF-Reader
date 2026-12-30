@@ -17,6 +17,7 @@ import {
   formatCompareReportMarkdown,
   formatDocumentTextExport,
   formatFileSize,
+  formatPagePaperSize,
   hexToRgbNorm,
   mergeLineRects,
   parseImportedAnnotationsJson,
@@ -552,5 +553,32 @@ test('parseImportedAnnotationsJson preserves resolved flag, status, and replies'
   assert.equal(parsed[0].replies?.[0].author, 'Sam');
   assert.equal(parsed[1].status, undefined);
 });
+
+test('formatPagePaperSize detects Letter, A4, landscape rotation, and custom sizes', () => {
+  const letter = formatPagePaperSize(612, 792, 0);
+  assert.equal(letter.name, 'Letter');
+  assert.equal(letter.orientation, 'Portrait');
+  assert.equal(letter.label, 'Letter · 8.5 × 11 in');
+
+  const letterRot = formatPagePaperSize(612, 792, 90);
+  assert.equal(letterRot.name, 'Letter');
+  assert.equal(letterRot.orientation, 'Landscape');
+  assert.equal(letterRot.label, 'Letter · 11 × 8.5 in');
+
+  const a4 = formatPagePaperSize(595.28, 841.89, 0);
+  assert.equal(a4.name, 'A4');
+  assert.equal(a4.label, 'A4 · 210 × 297 mm');
+
+  const a4Land = formatPagePaperSize(595.28, 841.89, 270);
+  assert.equal(a4Land.name, 'A4');
+  assert.equal(a4Land.orientation, 'Landscape');
+  assert.equal(a4Land.label, 'A4 · 297 × 210 mm');
+
+  const custom = formatPagePaperSize(360, 360, 0);
+  assert.equal(custom.name, null);
+  assert.equal(custom.orientation, 'Square');
+  assert.equal(custom.label, '5 × 5 in');
+});
+
 
 

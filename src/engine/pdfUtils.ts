@@ -916,3 +916,104 @@ export function computeSnapshotPixelRect(
   const sh = Math.min(ch - sy, Math.max(1, Math.round(normRect.height * ch)));
   return { sx, sy, sw, sh };
 }
+
+export interface PagePaperSizeInfo {
+  name: string | null;
+  label: string;
+  widthIn: number;
+  heightIn: number;
+  widthMm: number;
+  heightMm: number;
+  orientation: 'Portrait' | 'Landscape' | 'Square';
+  detail: string;
+}
+
+const STANDARD_PAPER_SIZES: Array<{
+  name: string;
+  widthIn: number;
+  heightIn: number;
+  metric?: boolean;
+  mmLabel?: string;
+  inLabel?: string;
+}> = [
+  { name: 'Letter', widthIn: 8.5, heightIn: 11, inLabel: '8.5 × 11 in' },
+  { name: 'Legal', widthIn: 8.5, heightIn: 14, inLabel: '8.5 × 14 in' },
+  { name: 'Tabloid', widthIn: 11, heightIn: 17, inLabel: '11 × 17 in' },
+  { name: 'Executive', widthIn: 7.25, heightIn: 10.5, inLabel: '7.25 × 10.5 in' },
+  { name: 'Folio', widthIn: 8.5, heightIn: 13, inLabel: '8.5 × 13 in' },
+  { name: 'A0', widthIn: 33.11, heightIn: 46.81, metric: true, mmLabel: '841 × 1189 mm' },
+  { name: 'A1', widthIn: 23.39, heightIn: 33.11, metric: true, mmLabel: '594 × 841 mm' },
+  { name: 'A2', widthIn: 16.54, heightIn: 23.39, metric: true, mmLabel: '420 × 594 mm' },
+  { name: 'A3', widthIn: 11.69, heightIn: 16.54, metric: true, mmLabel: '297 × 420 mm' },
+  { name: 'A4', widthIn: 8.27, heightIn: 11.69, metric: true, mmLabel: '210 × 297 mm' },
+  { name: 'A5', widthIn: 5.83, heightIn: 8.27, metric: true, mmLabel: '148 × 210 mm' },
+  { name: 'A6', widthIn: 4.13, heightIn: 5.83, metric: true, mmLabel: '105 × 148 mm' },
+  { name: 'B4', widthIn: 9.84, heightIn: 13.9, metric: true, mmLabel: '250 × 353 mm' },
+  { name: 'B5', widthIn: 6.93, heightIn: 9.84, metric: true, mmLabel: '176 × 250 mm' },
+];
+
+export function formatPagePaperSize(
+  widthPt: number,
+  heightPt: number,
+  rotation = 0
+): PagePaperSizeInfo {
+  const normRot = ((Math.round(rotation) % 360) + 360) % 360;
+  const swap = normRot === 90 || normRot === 270;
+  const wPt = Math.max(1, swap ? heightPt : widthPt);
+  const hPt = Math.max(1, swap ? widthPt : heightPt);
+
+  const widthIn = wPt / 72;
+  const heightIn = hPt / 72;
+  const widthMm = widthIn * 25.4;
+  const heightMm = heightIn * 25.4;
+
+  const orientation: PagePaperSizeInfo['orientation'] =
+    Math.abs(wPt - hPt) < 1 ? 'Square' : wPt > hPt ? 'Landscape' : 'Portrait';
+
+  const shortIn = Math.min(widthIn, heightIn);
+  const longIn = Math.max(widthIn, heightIn);
+  const toleranceIn = 0.14;
+
+  let matched: (typeof STANDARD_PAPER_SIZES)[number] | null = null;
+  for (const preset of STANDARD_PAPER_SIZES) {
+    if (
+      Math.abs(shortIn - preset.widthIn) <= toleranceIn &&
+      Math.abs(longIn - preset.heightIn) <= toleranceIn
+    ) {
+      matched = preset;
+      break;
+    }
+  }
+
+  const formatNum = (n: number) => (Number.isInteger(n) || Math.abs(n - Math.round(n)) < 0.05 ? String(Math.round(n)) : n.toFixed(1));
+  const inDims = `${formatNum(widthIn)} × ${formatNum(heightIn)} in`;
+  const mmDims = `${Math.round(widthMm)} × ${Math.round(heightMm)} mm`;
+
+  let label = inDims;
+  if (matched) {
+    const isLandscape = orientation === 'Landscape';
+    if (matched.metric && matched.mmLabel) {
+      const [sm, lg] = matched.mmLabel.replace(' mm', '').split(' × ');
+      label = `${matched.name} · ${isLandscape ? `${lg} × ${sm}` : `${sm} × ${lg}`} mm`;
+    } else if (matched.inLabel) {
+      const [si, li] = matched.inLabel.replace(' in', '').split(' × ');
+      label = `${matched.name} · ${isLandscape ? `${li} × ${si}` : `${si} × ${li}`} in`;
+    } else {
+      label = matched.name;
+    }
+  }
+
+  const detail = `${matched ? `${matched.name} · ` : ''}${orientation} · ${inDims} (${mmDims}) · ${Math.round(wPt)} × ${Math.round(hPt)} pt`;
+
+  return {
+    name: matched?.name ?? null,
+    label,
+    widthIn: Math.round(widthIn * 100) / 100,
+    heightIn: Math.round(heightIn * 100) / 100,
+    widthMm: Math.round(widthMm),
+    heightMm: Math.round(heightMm),
+    orientation,
+    detail,
+  };
+}
+

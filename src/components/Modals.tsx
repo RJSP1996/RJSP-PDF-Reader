@@ -61,8 +61,9 @@ import {
 import { renderRedactedPagesToPng } from '../engine/pdfDocumentService';
 import {
   decryptPdfBytes,
+  detectPdfEncryptionInfo,
   encryptPdfBytes,
-  isPdfEncryptedBytes,
+  type PdfEncryptionAlgorithm,
 } from '../engine/pdfSecurityService';
 import { desktopBridge } from '../services/desktopBridge';
 import {
@@ -390,6 +391,7 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
   const [secUserPassword, setSecUserPassword] = useState('');
   const [secConfirmPassword, setSecConfirmPassword] = useState('');
   const [secOwnerPassword, setSecOwnerPassword] = useState('');
+  const [secAlgorithm, setSecAlgorithm] = useState<PdfEncryptionAlgorithm>('aes-256');
   const [secAllowPrint, setSecAllowPrint] = useState(true);
   const [secAllowCopy, setSecAllowCopy] = useState(false);
   const [secAllowModify, setSecAllowModify] = useState(false);
@@ -400,6 +402,7 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
   const [unlockTargetFile, setUnlockTargetFile] = useState<{
     name: string;
     bytes: Uint8Array;
+    encryptionLabel?: string;
   } | null>(null);
   const [unlockPassword, setUnlockPassword] = useState('');
 
@@ -731,6 +734,7 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
       const encrypted = await encryptPdfBytes(baseBytes, {
         userPassword: secUserPassword,
         ownerPassword: secOwnerPassword || undefined,
+        algorithm: secAlgorithm,
         permissions: {
           allowPrint: secAllowPrint,
           allowCopy: secAllowCopy,
@@ -738,15 +742,16 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
           allowAnnotate: secAllowAnnotate,
         },
       });
+      const algoLabel = secAlgorithm === 'aes-256' ? 'AES-256 (V=5, R=6)' : '128-bit RC4';
       if (mode === 'export') {
         const outName = activeDoc.fileName.replace(/\.pdf$/i, '') + '_protected.pdf';
         const res = await desktopBridge.savePdfDialog(outName, encrypted);
         if (res.saved) {
-          setStatusMsg(`Saved password-protected PDF to ${res.fileName || outName}.`);
+          setStatusMsg(`Saved ${algoLabel} protected PDF to ${res.fileName || outName}.`);
         }
       } else {
         await onReplaceActiveDocBytes(encrypted);
-        setStatusMsg('Applied 128-bit RC4 password protection locally.');
+        setStatusMsg(`Applied ${algoLabel} password protection locally.`);
       }
     } catch (err: any) {
       setErrorMsg(err?.message || 'Failed to encrypt PDF.');
@@ -2102,7 +2107,11 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
                 <>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-slate-600 dark:text-[#b0b0b0]">
-                      Encrypt <strong className="text-slate-900 dark:text-white">{activeDoc.fileName}</strong> offline using ISO 32000-1 Standard Security (128-bit RC4).
+                      Encrypt <strong className="text-slate-900 dark:text-white">{activeDoc.fileName}</strong> offline using{' '}
+                      {secAlgorithm === 'aes-256'
+                        ? 'ISO 32000-2 AES-256 (PDF 2.0, V=5, R=6)'
+                        : 'legacy ISO 32000-1 RC4-128 (V=2, R=3)'}
+                      .
                     </p>
                     <span
                       data-testid="security-status-badge"
@@ -2148,19 +2157,35 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
                         />
                       </label>
                     </div>
-                    <label className="block space-y-1">
-                      <span className="text-[11px] text-slate-500 dark:text-[#a8a8a8]">
-                        Permissions Password (Owner, optional)
-                      </span>
-                      <input
-                        type="password"
-                        value={secOwnerPassword}
-                        onChange={(e) => setSecOwnerPassword(e.target.value)}
-                        placeholder="Defaults to Open Password if left blank"
-                        data-testid="security-owner-password"
-                        className="h-8 w-full rounded border border-slate-300 bg-white px-2.5 text-xs dark:border-[#444444] dark:bg-[#1e1e1e]"
-                      />
-                    </label>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <label className="block space-y-1">
+                        <span className="text-[11px] text-slate-500 dark:text-[#a8a8a8]">
+                          Permissions Password (Owner, optional)
+                        </span>
+                        <input
+                          type="password"
+                          value={secOwnerPassword}
+                          onChange={(e) => setSecOwnerPassword(e.target.value)}
+                          placeholder="Defaults to Open Password if left blank"
+                          data-testid="security-owner-password"
+                          className="h-8 w-full rounded border border-slate-300 bg-white px-2.5 text-xs dark:border-[#444444] dark:bg-[#1e1e1e]"
+                        />
+                      </label>
+                      <label className="block space-y-1">
+                        <span className="text-[11px] text-slate-500 dark:text-[#a8a8a8]">
+                          Encryption Standard
+                        </span>
+                        <select
+                          value={secAlgorithm}
+                          onChange={(e) => setSecAlgorithm(e.target.value as PdfEncryptionAlgorithm)}
+                          data-testid="security-algorithm-select"
+                          className="h-8 w-full rounded border border-slate-300 bg-white px-2.5 text-xs dark:border-[#444444] dark:bg-[#1e1e1e]"
+                        >
+                          <option value="aes-256">AES-256 (PDF 2.0, Recommended)</option>
+                          <option value="rc4-128">RC4-128 (Legacy compatibility)</option>
+                        </select>
+                      </label>
+                    </div>
                   </div>
 
                   <div className="space-y-2 rounded-lg border border-slate-200 p-3.5 dark:border-[#3e3e3e]">
@@ -2246,11 +2271,12 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
                       e.target.value = '';
                       if (!f) return;
                       const bytes = new Uint8Array(await f.arrayBuffer());
-                      setUnlockTargetFile({ name: f.name, bytes });
+                      const info = await detectPdfEncryptionInfo(bytes);
+                      setUnlockTargetFile({ name: f.name, bytes, encryptionLabel: info.label });
                       setErrorMsg(null);
                       setStatusMsg(
-                        isPdfEncryptedBytes(bytes)
-                          ? `Loaded encrypted PDF "${f.name}". Enter its password to unlock.`
+                        info.isEncrypted
+                          ? `Loaded encrypted PDF "${f.name}" (${info.label}). Enter its password to unlock.`
                           : `Loaded "${f.name}" (no encryption detected).`
                       );
                     }}
@@ -2269,8 +2295,9 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
                   Target:{' '}
                   <strong className="text-slate-700 dark:text-[#e2e2e2]">
                     {unlockTargetFile?.name ?? activeDoc?.fileName ?? 'None selected'}
-                  </strong>{' '}
-                  — strips RC4-40 / RC4-128 password protection locally so you can save an unlocked copy.
+                  </strong>
+                  {unlockTargetFile?.encryptionLabel ? ` (${unlockTargetFile.encryptionLabel})` : ''}{' '}
+                  — strips AES-256 (V=5, R=5/6), RC4-128, or RC4-40 password protection locally so you can save an unlocked copy.
                 </p>
 
                 <div className="flex flex-wrap items-center gap-2">
