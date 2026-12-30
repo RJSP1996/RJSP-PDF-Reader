@@ -25,6 +25,7 @@ import {
   LayoutGrid,
   Lock,
   Maximize,
+  MessageSquare,
   MessageSquarePlus,
   MousePointer2,
   Paperclip,
@@ -159,6 +160,7 @@ export default function App() {
   const [showLeftSidebar, setShowLeftSidebar] = useState(true);
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('thumbnails');
   const [showRightPanel, setShowRightPanel] = useState(false);
+  const [rightPanelTab, setRightPanelTab] = useState<'inspector' | 'comments'>('inspector');
   const [showAnnotationBar, setShowAnnotationBar] = useState(false);
   const [showSearchBar, setShowSearchBar] = useState(false);
   const [showReadAloud, setShowReadAloud] = useState(false);
@@ -1583,10 +1585,10 @@ export default function App() {
       },
       {
         id: 'print-pdf',
-        label: 'Print Preview (Size, N-Up & Booklet)',
+        label: 'Print Preview (Size, Poster, N-Up & Booklet)',
         category: 'File',
         shortcut: 'Ctrl+P',
-        keywords: 'print preview n-up booklet saddle stitch duplex grayscale sheets',
+        keywords: 'print preview n-up booklet poster tile saddle stitch duplex grayscale sheets',
         disabled: !activeDoc || Boolean(activeDoc.error),
         run: () => setShowPrintPreview(true),
       },
@@ -1779,12 +1781,30 @@ export default function App() {
         },
       },
       {
+        id: 'comments-hub',
+        label: 'Open Comments Review Hub (Threads & Export)',
+        category: 'Annotate',
+        keywords: 'comments review resolve replies status csv pdf summary',
+        disabled: !activeDoc || Boolean(activeDoc.error),
+        run: () => {
+          setRightPanelTab('comments');
+          setShowRightPanel(true);
+        },
+      },
+      {
         id: 'toggle-inspector',
         label: showRightPanel ? 'Hide Document Inspector' : 'Open Document Inspector',
         category: 'View',
         keywords: 'annotations json markdown metadata export import',
         disabled: !activeDoc || Boolean(activeDoc.error),
-        run: () => setShowRightPanel((s) => !s),
+        run: () => {
+          if (showRightPanel && rightPanelTab === 'inspector') {
+            setShowRightPanel(false);
+          } else {
+            setRightPanelTab('inspector');
+            setShowRightPanel(true);
+          }
+        },
       },
       {
         id: 'export-annotations-json',
@@ -2580,7 +2600,7 @@ export default function App() {
               },
               {
                 id: 'print-preview',
-                title: 'Print Preview (N-Up & Booklet)',
+                title: 'Print Preview (Poster, N-Up & Booklet)',
                 icon: Printer,
                 active: showPrintPreview,
                 onClick: () => setShowPrintPreview(true),
@@ -2647,6 +2667,12 @@ export default function App() {
               switch (actionId) {
                 case 'comment':
                   setShowAnnotationBar(true);
+                  setRightPanelTab('comments');
+                  setShowRightPanel(true);
+                  break;
+                case 'comments-hub':
+                  setRightPanelTab('comments');
+                  setShowRightPanel(true);
                   break;
                 case 'text':
                   setShowAnnotationBar(true);
@@ -3152,6 +3178,10 @@ export default function App() {
             doc={activeDoc}
             selectedAnnotationId={selectedAnnotationId}
             systemFonts={systemFonts}
+            defaultAuthorName={settings.defaultAuthorName}
+            activeTab={rightPanelTab}
+            onTabChange={setRightPanelTab}
+            onNotice={showNotice}
             onDetectSystemFonts={handleDetectSystemFonts}
             onSelectAnnotation={(ann) => {
               setSelectedAnnotationId(ann.id);
@@ -3249,12 +3279,33 @@ export default function App() {
                 },
               },
               {
+                id: 'comments',
+                title: 'Comments Review Hub',
+                icon: MessageSquare,
+                active: showRightPanel && rightPanelTab === 'comments',
+                onClick: () => {
+                  if (showRightPanel && rightPanelTab === 'comments') {
+                    setShowRightPanel(false);
+                  } else {
+                    setRightPanelTab('comments');
+                    setShowRightPanel(true);
+                  }
+                },
+                dividerBefore: true,
+              },
+              {
                 id: 'inspector',
                 title: 'Properties & Annotations Inspector',
                 icon: Info,
-                active: showRightPanel,
-                onClick: () => setShowRightPanel((s) => !s),
-                dividerBefore: true,
+                active: showRightPanel && rightPanelTab === 'inspector',
+                onClick: () => {
+                  if (showRightPanel && rightPanelTab === 'inspector') {
+                    setShowRightPanel(false);
+                  } else {
+                    setRightPanelTab('inspector');
+                    setShowRightPanel(true);
+                  }
+                },
               },
               {
                 id: 'search',

@@ -1,4 +1,4 @@
-# RJSP PDF Reader — Keyboard Shortcuts (v1.9.0)
+# RJSP PDF Reader — Keyboard Shortcuts (v2.0.0)
 
 | Shortcut | Action |
 | --- | --- |

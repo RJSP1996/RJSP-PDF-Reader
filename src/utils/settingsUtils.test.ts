@@ -51,7 +51,7 @@ test('serializeSettingsBackup and parseImportedSettingsJson round-trip preferenc
     showPageGrid: true,
     warnExternalLinks: true,
   });
-  const json = serializeSettingsBackup(customized, '1.9.0');
+  const json = serializeSettingsBackup(customized, '2.0.0');
   const parsed = parseImportedSettingsJson(json);
 
   assert.equal(parsed.ok, true);

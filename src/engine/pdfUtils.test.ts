@@ -10,7 +10,9 @@ import {
   computePixelDiffImageData,
   computeSnapshotPixelRect,
   computeVisiblePageWindow,
+  exportAnnotationsToCsv,
   exportAnnotationsToMarkdown,
+  filterAndSortReviewAnnotations,
   flattenOutlineNodes,
   formatCompareReportMarkdown,
   formatDocumentTextExport,
@@ -364,4 +366,191 @@ test('computeSnapshotPixelRect converts normalized marquee to clamped pixel boun
   assert.equal(clamped.sy, 380);
   assert.equal(clamped.sh, 20);
 });
+
+test('exportAnnotationsToCsv quotes RFC 4180 fields, includes status, resolved flag, and replies', () => {
+  const csv = exportAnnotationsToCsv('Review, Q4.pdf', [
+    {
+      id: 'c2',
+      pageNumber: 2,
+      type: 'note',
+      color: '#facc15',
+      opacity: 0.9,
+      strokeWidth: 2,
+      x: 0.1,
+      y: 0.2,
+      width: 0.03,
+      height: 0.03,
+      text: 'Check "clause 4", please',
+      author: 'Alice',
+      status: 'accepted',
+      resolved: true,
+      replies: [
+        { id: 'r1', author: 'Bob', text: 'Updated in draft', createdAt: '2026-12-30T01:00:00.000Z' },
+      ],
+      createdAt: '2026-12-30T00:00:00.000Z',
+    },
+    {
+      id: 'c1',
+      pageNumber: 1,
+      type: 'stamp',
+      color: '#16a34a',
+      opacity: 0.9,
+      strokeWidth: 2,
+      x: 0.4,
+      y: 0.1,
+      width: 0.2,
+      height: 0.08,
+      stampLabel: 'APPROVED',
+      author: 'Carol',
+      createdAt: '2026-12-29T00:00:00.000Z',
+    },
+  ]);
+
+  const lines = csv.split('\r\n');
+  assert.equal(lines.length, 3);
+  assert.equal(lines[0], 'Document,Page,Type,Author,Status,Resolved,Created,Text,Replies');
+  assert.ok(lines[1].startsWith('"Review, Q4.pdf",1,stamp,Carol,open,No,'));
+  assert.ok(lines[1].includes('Stamp: APPROVED'));
+  assert.ok(lines[2].includes('"Check ""clause 4"", please"'));
+  assert.ok(lines[2].includes('accepted,Yes,'));
+  assert.ok(lines[2].includes('Bob: Updated in draft'));
+});
+
+test('filterAndSortReviewAnnotations filters by type, status, reply text, and sorts cleanly', () => {
+  const list = [
+    {
+      id: '1',
+      pageNumber: 3,
+      type: 'note' as const,
+      color: '#facc15',
+      opacity: 0.9,
+      strokeWidth: 2,
+      x: 0.1,
+      y: 0.1,
+      width: 0.03,
+      height: 0.03,
+      text: 'Verify budget figure',
+      author: 'Alice',
+      status: 'open' as const,
+      resolved: false,
+      replies: [{ id: 'r1', author: 'Dan', text: 'Escalated to finance', createdAt: '2026-12-30T05:00:00.000Z' }],
+      createdAt: '2026-12-28T00:00:00.000Z',
+    },
+    {
+      id: '2',
+      pageNumber: 1,
+      type: 'highlight' as const,
+      color: '#34d399',
+      opacity: 0.5,
+      strokeWidth: 2,
+      x: 0.2,
+      y: 0.2,
+      width: 0.3,
+      height: 0.04,
+      text: 'Key deliverable',
+      author: 'Bob',
+      status: 'completed' as const,
+      resolved: true,
+      createdAt: '2026-12-30T02:00:00.000Z',
+    },
+    {
+      id: '3',
+      pageNumber: 2,
+      type: 'arrow' as const,
+      color: '#ef4444',
+      opacity: 0.9,
+      strokeWidth: 2,
+      x: 0.2,
+      y: 0.3,
+      width: 0.2,
+      height: 0.1,
+      author: 'Alice',
+      status: 'open' as const,
+      resolved: false,
+      createdAt: '2026-12-29T00:00:00.000Z',
+    },
+  ];
+
+  // Reply text search
+  const byReply = filterAndSortReviewAnnotations(list, {
+    query: 'escalated',
+    typeFilter: 'all',
+    statusFilter: 'all',
+    sortOrder: 'page',
+  });
+  assert.deepEqual(byReply.map((a) => a.id), ['1']);
+
+  // Resolved filter
+  const resolved = filterAndSortReviewAnnotations(list, {
+    query: '',
+    typeFilter: 'markup',
+    statusFilter: 'resolved',
+    sortOrder: 'page',
+  });
+  assert.deepEqual(resolved.map((a) => a.id), ['2']);
+
+  // Newest sort on unresolved
+  const unresolvedNewest = filterAndSortReviewAnnotations(list, {
+    query: '',
+    typeFilter: 'all',
+    statusFilter: 'unresolved',
+    sortOrder: 'newest',
+  });
+  assert.deepEqual(unresolvedNewest.map((a) => a.id), ['3', '1']);
+
+  // Type sort
+  const byType = filterAndSortReviewAnnotations(list, {
+    query: '',
+    typeFilter: 'all',
+    statusFilter: 'all',
+    sortOrder: 'type',
+  });
+  assert.deepEqual(byType.map((a) => a.type), ['arrow', 'highlight', 'note']);
+});
+
+test('parseImportedAnnotationsJson preserves resolved flag, status, and replies', () => {
+  const payload = JSON.stringify({
+    annotations: [
+      {
+        id: 'rev-1',
+        pageNumber: 2,
+        type: 'note',
+        color: '#facc15',
+        opacity: 0.9,
+        strokeWidth: 2,
+        x: 0.1,
+        y: 0.1,
+        width: 0.03,
+        height: 0.03,
+        text: 'Thread parent',
+        resolved: true,
+        status: 'completed',
+        replies: [
+          { id: 'rep-a', author: 'Sam', text: '  Fixed typo  ', createdAt: '2026-12-30T03:00:00.000Z' },
+          { id: 'rep-empty', author: 'Sam', text: '   ' },
+        ],
+      },
+      {
+        id: 'rev-2',
+        pageNumber: 1,
+        type: 'note',
+        x: 0.1,
+        y: 0.1,
+        width: 0.03,
+        height: 0.03,
+        status: 'bogus-status',
+      },
+    ],
+  });
+
+  const parsed = parseImportedAnnotationsJson(payload, 4);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].resolved, true);
+  assert.equal(parsed[0].status, 'completed');
+  assert.equal(parsed[0].replies?.length, 1);
+  assert.equal(parsed[0].replies?.[0].text, 'Fixed typo');
+  assert.equal(parsed[0].replies?.[0].author, 'Sam');
+  assert.equal(parsed[1].status, undefined);
+});
+
 

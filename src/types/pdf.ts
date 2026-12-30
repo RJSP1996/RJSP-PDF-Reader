@@ -41,6 +41,20 @@ export interface PdfRect {
   height: number; // Normalized 0..1
 }
 
+export type AnnotationReviewStatus =
+  | 'open'
+  | 'accepted'
+  | 'rejected'
+  | 'completed'
+  | 'cancelled';
+
+export interface AnnotationReply {
+  id: string;
+  author: string;
+  text: string;
+  createdAt: string;
+}
+
 export interface PdfAnnotation {
   id: string;
   pageNumber: number; // 1-indexed
@@ -64,6 +78,9 @@ export interface PdfAnnotation {
   fontItalic?: boolean;
   textAlign?: 'left' | 'center' | 'right';
   backgroundColor?: string; // Hex fill color or empty/transparent
+  resolved?: boolean; // Checkmark resolved state in Comments Review Hub
+  status?: AnnotationReviewStatus; // Acrobat-style review status
+  replies?: AnnotationReply[]; // Threaded comment replies
   author: string;
   createdAt: string;
 }

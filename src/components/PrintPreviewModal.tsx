@@ -5,15 +5,21 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  Grid,
   Loader2,
   Printer,
   X,
 } from 'lucide-react';
 import type { OpenDocumentTab } from '../types/pdf';
-import { buildBookletPrintPdf, buildNUpPrintPdf } from '../engine/pdfEditorService';
+import {
+  buildBookletPrintPdf,
+  buildNUpPrintPdf,
+  buildPosterPrintPdf,
+} from '../engine/pdfEditorService';
 import {
   buildBookletSpreads,
   chunkIntoSheets,
+  computePosterTileGrid,
   computeSheetCellRects,
   fitPageInCell,
   getMarginPoints,
@@ -23,6 +29,8 @@ import {
   type BookletBinding,
   type BookletSpread,
   type BookletSubset,
+  type PosterGridPlan,
+  type PosterTileRect,
   type PrintLayoutMode,
   type PrintMarginPreset,
   type PrintNUp,
@@ -53,6 +61,12 @@ function triggerDownloadBlob(blob: Blob, fileName: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
+interface PosterTileSheetItem {
+  pageNumber: number;
+  plan: PosterGridPlan;
+  tile: PosterTileRect;
+}
+
 export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
   doc,
   proxy,
@@ -75,6 +89,14 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
   const [bookletSheetTo, setBookletSheetTo] = useState(999);
   const [autoRotateBooklet, setAutoRotateBooklet] = useState(true);
   const [showFoldLine, setShowFoldLine] = useState(true);
+
+  // Poster tiling options (Adobe Acrobat parity)
+  const [posterTileScale, setPosterTileScale] = useState(200);
+  const [posterOverlapInches, setPosterOverlapInches] = useState(0.25);
+  const [posterCutMarks, setPosterCutMarks] = useState(true);
+  const [posterLabels, setPosterLabels] = useState(true);
+  const [posterTileOnlyLarge, setPosterTileOnlyLarge] = useState(false);
+  const [posterPreviewView, setPosterPreviewView] = useState<'grid' | 'tile'>('grid');
 
   const [paper, setPaper] = useState<PrintPaperSize>('letter');
   const [orientation, setOrientation] = useState<PrintOrientation>('portrait');
@@ -117,8 +139,45 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
           pages,
           sheets: [] as number[][],
           spreads: bookletInfo.spreads,
+          posterTiles: [] as PosterTileSheetItem[],
           bookletTotalSheets: maxSheets,
-          paddedCount: bookletInfo.paddedCount,
+          error: null as string | null,
+        };
+      }
+
+      if (layoutMode === 'poster') {
+        const { width: sheetW, height: sheetH } = getPaperDimensionsPt(paper, orientation);
+        const marginPt = getMarginPoints(margins);
+        const overlapPt = Math.max(0, posterOverlapInches * 72);
+        const posterTiles: PosterTileSheetItem[] = [];
+
+        for (const pNum of pages) {
+          const rawDim = doc.pageDimensions[pNum - 1] ?? { width: 612, height: 792 };
+          const rot = (doc.pageRotations[pNum] ?? 0) % 360;
+          const swapped = rot % 180 !== 0;
+          const pw = swapped ? rawDim.height : rawDim.width;
+          const ph = swapped ? rawDim.width : rawDim.height;
+          const plan = computePosterTileGrid({
+            pageWidth: pw,
+            pageHeight: ph,
+            sheetWidth: sheetW,
+            sheetHeight: sheetH,
+            marginPt,
+            tileScalePercent: posterTileScale,
+            overlapPt,
+            tileOnlyLargePages: posterTileOnlyLarge,
+          });
+          for (const tile of plan.tiles) {
+            posterTiles.push({ pageNumber: pNum, plan, tile });
+          }
+        }
+
+        return {
+          pages,
+          sheets: [] as number[][],
+          spreads: [] as BookletSpread[],
+          posterTiles,
+          bookletTotalSheets: 0,
           error: null as string | null,
         };
       }
@@ -127,8 +186,8 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
         pages,
         sheets: chunkIntoSheets(pages, effectiveNUp),
         spreads: [] as BookletSpread[],
+        posterTiles: [] as PosterTileSheetItem[],
         bookletTotalSheets: 0,
-        paddedCount: 0,
         error: null as string | null,
       };
     } catch (err) {
@@ -136,14 +195,16 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
         pages: [] as number[],
         sheets: [] as number[][],
         spreads: [] as BookletSpread[],
+        posterTiles: [] as PosterTileSheetItem[],
         bookletTotalSheets: 0,
-        paddedCount: 0,
         error: err instanceof Error ? err.message : 'Invalid page range.',
       };
     }
   }, [
     doc.pageCount,
     doc.currentPage,
+    doc.pageDimensions,
+    doc.pageRotations,
     rangeMode,
     customRange,
     subset,
@@ -154,9 +215,14 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     bookletBinding,
     bookletSheetFrom,
     bookletSheetTo,
+    paper,
+    orientation,
+    margins,
+    posterTileScale,
+    posterOverlapInches,
+    posterTileOnlyLarge,
   ]);
 
-  // Keep sheetTo synchronized sensibly when entering booklet mode or changing page count
   useEffect(() => {
     if (layoutMode === 'booklet' && resolved.bookletTotalSheets > 0) {
       if (bookletSheetTo > resolved.bookletTotalSheets || bookletSheetTo === 999) {
@@ -169,11 +235,18 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
   }, [layoutMode, resolved.bookletTotalSheets]);
 
   const totalSheets =
-    layoutMode === 'booklet' ? resolved.spreads.length : resolved.sheets.length;
+    layoutMode === 'booklet'
+      ? resolved.spreads.length
+      : layoutMode === 'poster'
+      ? resolved.posterTiles.length
+      : resolved.sheets.length;
+
   const safeSheetIdx = Math.min(sheetIndex, Math.max(0, totalSheets - 1));
   const activeSheetPages = resolved.sheets[safeSheetIdx] ?? [];
   const activeSpread: BookletSpread | null =
     layoutMode === 'booklet' ? resolved.spreads[safeSheetIdx] ?? null : null;
+  const activePosterTile: PosterTileSheetItem | null =
+    layoutMode === 'poster' ? resolved.posterTiles[safeSheetIdx] ?? null : null;
 
   useEffect(() => {
     if (sheetIndex >= totalSheets && totalSheets > 0) {
@@ -196,7 +269,6 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, outW, outH);
-
     if (!proxy || sheetPages.length === 0) return;
 
     const marginPt = getMarginPoints(margins);
@@ -265,7 +337,6 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, outW, outH);
-
     if (!proxy) return;
 
     const outerMargin = getMarginPoints(margins);
@@ -305,7 +376,6 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
     for (const slot of slots) {
       if (slot.pageNum === null) {
-        // Show subtle preview label on blank padded slots (never printed)
         if (isPreview) {
           ctx.save();
           ctx.fillStyle = '#f8fafc';
@@ -345,7 +415,6 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
       sCtx.fillRect(0, 0, scratch.width, scratch.height);
       await page.render({ canvasContext: sCtx, viewport: vp, canvas: scratch } as any).promise;
 
-      // Pages butt snugly against the center fold spine (Acrobat booklet standard)
       const dx =
         slot.alignToSpine === 'right'
           ? (slot.cell.x + (slot.cell.width - fitted.width)) * pxPerPt
@@ -381,7 +450,6 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
       }
     }
 
-    // Center fold crease guide
     if (showFoldLine || isPreview) {
       ctx.save();
       ctx.strokeStyle = showFoldLine ? '#64748b' : 'rgba(148,163,184,0.5)';
@@ -395,21 +463,207 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     }
   };
 
+  const renderPosterGridOverview = async (
+    target: HTMLCanvasElement,
+    item: PosterTileSheetItem
+  ): Promise<void> => {
+    if (!proxy) return;
+    const { plan, pageNumber, tile: activeTile } = item;
+    const maxW = 540;
+    const maxH = 460;
+    const pxPerPt = Math.min(maxW / plan.scaledWidth, maxH / plan.scaledHeight);
+
+    const outW = Math.max(140, Math.round(plan.scaledWidth * pxPerPt));
+    const outH = Math.max(140, Math.round(plan.scaledHeight * pxPerPt));
+    target.width = outW;
+    target.height = outH;
+    const ctx = target.getContext('2d');
+    if (!ctx) return;
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, outW, outH);
+
+    const page = await proxy.getPage(pageNumber);
+    const rot = ((doc.pageRotations[pageNumber] ?? 0) + page.rotate) % 360;
+    const baseVp = page.getViewport({ scale: 1, rotation: rot });
+    const renderScale = Math.min(2.5, Math.max(0.4, outW / baseVp.width));
+    const vp = page.getViewport({ scale: renderScale, rotation: rot });
+
+    const scratch = document.createElement('canvas');
+    scratch.width = Math.max(1, Math.round(vp.width));
+    scratch.height = Math.max(1, Math.round(vp.height));
+    const sCtx = scratch.getContext('2d');
+    if (sCtx) {
+      sCtx.fillStyle = '#ffffff';
+      sCtx.fillRect(0, 0, scratch.width, scratch.height);
+      await page.render({ canvasContext: sCtx, viewport: vp, canvas: scratch } as any).promise;
+      ctx.save();
+      if (grayscale) ctx.filter = 'grayscale(100%)';
+      ctx.drawImage(scratch, 0, 0, outW, outH);
+      ctx.restore();
+    }
+
+    // Draw tile grid overlay
+    for (const t of plan.tiles) {
+      const tx = t.srcX * pxPerPt;
+      const ty = t.srcY * pxPerPt;
+      const tw = t.contentW * pxPerPt;
+      const th = t.contentH * pxPerPt;
+      const isSelected = t.index === activeTile.index;
+
+      ctx.save();
+      if (isSelected) {
+        ctx.fillStyle = 'rgba(225,77,59,0.14)';
+        ctx.fillRect(tx, ty, tw, th);
+        ctx.strokeStyle = '#e14d3b';
+        ctx.lineWidth = 2.2;
+      } else {
+        ctx.strokeStyle = 'rgba(30,41,59,0.72)';
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([5, 4]);
+      }
+      ctx.strokeRect(tx + 0.5, ty + 0.5, tw - 1, th - 1);
+      ctx.restore();
+
+      // Tile coordinate pill (clamped inside canvas so narrow edge tiles never clip)
+      ctx.save();
+      const label = `(${t.row},${t.col})`;
+      const compact = tw < 44;
+      ctx.font = compact ? '600 9px sans-serif' : '600 11px sans-serif';
+      const padX = compact ? 5 : 10;
+      const lw = ctx.measureText(label).width + padX;
+      const lh = compact ? 15 : 18;
+      const badgeX = Math.max(2, Math.min(outW - lw - 2, tx + (compact ? 2 : 5)));
+      const badgeY = Math.max(2, Math.min(outH - lh - 2, ty + (compact ? 2 : 5)));
+      ctx.fillStyle = isSelected ? 'rgba(225,77,59,0.92)' : 'rgba(15,23,42,0.72)';
+      ctx.fillRect(badgeX, badgeY, lw, lh);
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, badgeX + lw / 2, badgeY + lh / 2 + 0.5);
+      ctx.restore();
+    }
+  };
+
+  const renderPosterSingleTile = async (
+    target: HTMLCanvasElement,
+    item: PosterTileSheetItem,
+    pxPerPt: number
+  ): Promise<void> => {
+    const { width: sheetW, height: sheetH } = getPaperDimensionsPt(paper, orientation);
+    const outW = Math.max(120, Math.round(sheetW * pxPerPt));
+    const outH = Math.max(120, Math.round(sheetH * pxPerPt));
+    target.width = outW;
+    target.height = outH;
+    const ctx = target.getContext('2d');
+    if (!ctx) return;
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, outW, outH);
+    if (!proxy) return;
+
+    const marginPt = getMarginPoints(margins);
+    const { pageNumber, tile } = item;
+    const scale = Math.min(5, Math.max(1, posterTileScale / 100));
+
+    const page = await proxy.getPage(pageNumber);
+    const rot = ((doc.pageRotations[pageNumber] ?? 0) + page.rotate) % 360;
+    const baseVp = page.getViewport({ scale: 1, rotation: rot });
+    const fullScaledW = baseVp.width * scale * pxPerPt;
+    const fullScaledH = baseVp.height * scale * pxPerPt;
+
+    const renderScale = Math.min(3.5, Math.max(0.5, scale * pxPerPt));
+    const vp = page.getViewport({ scale: renderScale, rotation: rot });
+    const scratch = document.createElement('canvas');
+    scratch.width = Math.max(1, Math.round(vp.width));
+    scratch.height = Math.max(1, Math.round(vp.height));
+    const sCtx = scratch.getContext('2d');
+    if (sCtx) {
+      sCtx.fillStyle = '#ffffff';
+      sCtx.fillRect(0, 0, scratch.width, scratch.height);
+      await page.render({ canvasContext: sCtx, viewport: vp, canvas: scratch } as any).promise;
+
+      ctx.save();
+      // Clip to printable area inside margins
+      ctx.beginPath();
+      ctx.rect(
+        marginPt * pxPerPt,
+        marginPt * pxPerPt,
+        tile.contentW * pxPerPt,
+        tile.contentH * pxPerPt
+      );
+      ctx.clip();
+      if (grayscale) ctx.filter = 'grayscale(100%)';
+      ctx.drawImage(
+        scratch,
+        (marginPt - tile.srcX) * pxPerPt,
+        (marginPt - tile.srcY) * pxPerPt,
+        fullScaledW,
+        fullScaledH
+      );
+      ctx.restore();
+    }
+
+    if (posterCutMarks) {
+      const m = marginPt * pxPerPt;
+      const r = (marginPt + tile.contentW) * pxPerPt;
+      const b = (marginPt + tile.contentH) * pxPerPt;
+      const len = Math.max(6, 10 * pxPerPt);
+      ctx.save();
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = Math.max(1, pxPerPt * 0.7);
+      const segs = [
+        [m - len, m, m - 2, m],
+        [m, m - len, m, m - 2],
+        [r + 2, m, r + len, m],
+        [r, m - len, r, m - 2],
+        [m - len, b, m - 2, b],
+        [m, b + 2, m, b + len],
+        [r + 2, b, r + len, b],
+        [r, b + 2, r, b + len],
+      ];
+      for (const [x1, y1, x2, y2] of segs) {
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    if (posterLabels) {
+      ctx.save();
+      ctx.fillStyle = '#475569';
+      ctx.font = `${Math.max(8, Math.round(7.5 * pxPerPt))}px sans-serif`;
+      const label = `${doc.fileName}  |  Page ${pageNumber}  |  Tile (${tile.row},${tile.col}) of ${tile.rows}×${tile.cols}`;
+      const labelX = posterCutMarks
+        ? Math.max(12, marginPt * pxPerPt + 10)
+        : Math.max(6, marginPt * pxPerPt);
+      const labelY = Math.max(10, marginPt * pxPerPt * 0.58);
+      ctx.fillText(label, labelX, labelY);
+      ctx.restore();
+    }
+  };
+
   useEffect(() => {
     let cancelled = false;
     const canvas = previewCanvasRef.current;
     if (!canvas || !proxy) return;
 
     const { width: sheetW, height: sheetH } = getPaperDimensionsPt(paper, effectiveOrientation);
-    const maxPreviewW = 580;
-    const maxPreviewH = 490;
-    const pxPerPt = Math.min(maxPreviewW / sheetW, maxPreviewH / sheetH);
+    const pxPerPt = Math.min(560 / sheetW, 470 / sheetH);
 
     setRenderingPreview(true);
     (async () => {
       try {
         if (layoutMode === 'booklet' && activeSpread) {
           await renderBookletSpreadToCanvas(canvas, activeSpread, pxPerPt, true);
+        } else if (layoutMode === 'poster' && activePosterTile) {
+          if (posterPreviewView === 'grid') {
+            await renderPosterGridOverview(canvas, activePosterTile);
+          } else {
+            await renderPosterSingleTile(canvas, activePosterTile, pxPerPt);
+          }
         } else {
           await renderRegularSheetToCanvas(canvas, activeSheetPages, pxPerPt);
         }
@@ -430,6 +684,14 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     activeSpread?.side,
     activeSpread?.leftPage,
     activeSpread?.rightPage,
+    activePosterTile?.pageNumber,
+    activePosterTile?.tile.index,
+    posterTileScale,
+    posterOverlapInches,
+    posterCutMarks,
+    posterLabels,
+    posterTileOnlyLarge,
+    posterPreviewView,
     paper,
     effectiveOrientation,
     effectiveNUp,
@@ -465,6 +727,20 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
           showFoldLine,
         });
         outName = `${stem}_booklet_${bookletSubset}_${paper}.pdf`;
+      } else if (layoutMode === 'poster') {
+        outBytes = await buildPosterPrintPdf(doc.bytes, {
+          pageNumbers: resolved.pages,
+          paper,
+          orientation,
+          margins,
+          tileScalePercent: posterTileScale,
+          overlapInches: posterOverlapInches,
+          cutMarks: posterCutMarks,
+          labels: posterLabels,
+          tileOnlyLargePages: posterTileOnlyLarge,
+          fileName: doc.fileName,
+        });
+        outName = `${stem}_poster_${posterTileScale}pct_${paper}.pdf`;
       } else {
         outBytes = await buildNUpPrintPdf(doc.bytes, {
           pageNumbers: resolved.pages,
@@ -484,6 +760,8 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
       onNotice(
         layoutMode === 'booklet'
           ? `Saved saddle-stitch booklet PDF as ${outName}.`
+          : layoutMode === 'poster'
+          ? `Saved tiled poster PDF (${resolved.posterTiles.length} sheets) as ${outName}.`
           : `Saved print-ready ${effectiveNUp}-up PDF as ${outName}.`
       );
     } catch (err) {
@@ -504,6 +782,11 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
       if (layoutMode === 'booklet') {
         for (const spread of resolved.spreads) {
           await renderBookletSpreadToCanvas(tempCanvas, spread, 2.0, false);
+          dataUrls.push(tempCanvas.toDataURL('image/jpeg', 0.92));
+        }
+      } else if (layoutMode === 'poster') {
+        for (const tileItem of resolved.posterTiles) {
+          await renderPosterSingleTile(tempCanvas, tileItem, 2.0);
           dataUrls.push(tempCanvas.toDataURL('image/jpeg', 0.92));
         }
       } else {
@@ -557,6 +840,8 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
       onNotice(
         layoutMode === 'booklet'
           ? `Sent ${resolved.spreads.length} booklet sheet side(s) (${bookletSubset}) to printer dialog.`
+          : layoutMode === 'poster'
+          ? `Sent ${resolved.posterTiles.length} tiled poster sheet(s) to printer dialog.`
           : `Sent ${resolved.sheets.length} print sheet(s) to printer dialog.`
       );
     } catch (err) {
@@ -582,6 +867,8 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
           <div className="flex items-center gap-2.5">
             {layoutMode === 'booklet' ? (
               <BookOpen className="h-4 w-4 text-[var(--accent-color)]" />
+            ) : layoutMode === 'poster' ? (
+              <Grid className="h-4 w-4 text-[var(--accent-color)]" />
             ) : (
               <Printer className="h-4 w-4 text-[var(--accent-color)]" />
             )}
@@ -589,11 +876,15 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
               <h2 className="font-display text-sm font-semibold">
                 {layoutMode === 'booklet'
                   ? 'Print — Booklet Imposition'
+                  : layoutMode === 'poster'
+                  ? 'Print — Poster Tiling'
                   : 'Print & N-Up Layout Preview'}
               </h2>
               <p className="text-[11px] text-[#a0a0a0]">
                 {layoutMode === 'booklet'
                   ? `${doc.fileName} · ${resolved.pages.length} page${resolved.pages.length === 1 ? '' : 's'} → ${resolved.bookletTotalSheets} folded sheet${resolved.bookletTotalSheets === 1 ? '' : 's'} (${resolved.spreads.length} printed side${resolved.spreads.length === 1 ? '' : 's'})`
+                  : layoutMode === 'poster' && activePosterTile
+                  ? `${doc.fileName} · ${resolved.pages.length} page${resolved.pages.length === 1 ? '' : 's'} · ${activePosterTile.tile.rows}×${activePosterTile.tile.cols} grid → ${totalSheets} tiled sheet${totalSheets === 1 ? '' : 's'}`
                   : `${doc.fileName} · ${resolved.pages.length} page${resolved.pages.length === 1 ? '' : 's'} → ${totalSheets} sheet${totalSheets === 1 ? '' : 's'}`}
               </p>
             </div>
@@ -612,15 +903,16 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
         <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
           {/* Controls Column */}
           <div className="w-full shrink-0 space-y-4 overflow-y-auto border-b border-[#3a3a3a] bg-[#232323] p-4 lg:w-80 lg:border-r lg:border-b-0">
-            {/* Page Sizing & Handling (Acrobat exact tabs) */}
+            {/* Page Sizing & Handling (Acrobat 4 exact modes) */}
             <div className="space-y-2">
               <div className="text-[10.5px] font-semibold tracking-wider text-[#9c9c9c] uppercase">
                 Page Sizing &amp; Handling
               </div>
-              <div className="grid grid-cols-3 gap-1.5">
+              <div className="grid grid-cols-4 gap-1">
                 {(
                   [
                     { id: 'size', label: 'Size' },
+                    { id: 'poster', label: 'Poster' },
                     { id: 'multiple', label: 'Multiple' },
                     { id: 'booklet', label: 'Booklet' },
                   ] as const
@@ -637,7 +929,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                       }
                     }}
                     data-testid={`print-mode-${mode.id}`}
-                    className={`h-8 rounded border text-[11.5px] font-semibold transition-all cursor-pointer ${
+                    className={`h-8 rounded border text-[11px] font-semibold transition-all cursor-pointer ${
                       layoutMode === mode.id
                         ? 'border-[var(--accent-color)] bg-[var(--accent-soft)] text-white'
                         : 'border-[#444] bg-[#2c2c2c] text-[#cccccc] hover:bg-[#353535]'
@@ -649,7 +941,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
               </div>
             </div>
 
-            {/* Mode-Specific Controls */}
+            {/* Multiple Controls */}
             {layoutMode === 'multiple' && (
               <div className="space-y-2 border-t border-[#343434] pt-3">
                 <div className="text-[10.5px] font-semibold tracking-wider text-[#9c9c9c] uppercase">
@@ -679,6 +971,100 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
               </div>
             )}
 
+            {/* Poster Tiling Controls */}
+            {layoutMode === 'poster' && (
+              <div className="space-y-2.5 border-t border-[#343434] pt-3" data-testid="poster-options-panel">
+                <div className="space-y-1 text-[11px] text-[#cfcfcf]">
+                  <div className="flex items-center justify-between">
+                    <span>Tile Scale</span>
+                    <span className="font-mono text-[11px] text-white">{posterTileScale}%</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="range"
+                      min={100}
+                      max={400}
+                      step={10}
+                      value={posterTileScale}
+                      onChange={(e) => {
+                        setPosterTileScale(Number(e.target.value));
+                        setSheetIndex(0);
+                      }}
+                      data-testid="poster-scale-slider"
+                      className="flex-1 accent-[var(--accent-color)]"
+                    />
+                    <input
+                      type="number"
+                      min={100}
+                      max={500}
+                      value={posterTileScale}
+                      onChange={(e) => {
+                        const val = Math.max(100, Math.min(500, Number(e.target.value) || 100));
+                        setPosterTileScale(val);
+                        setSheetIndex(0);
+                      }}
+                      data-testid="poster-scale-input"
+                      className="h-7 w-14 rounded border border-[#4a4a4a] bg-[#1a1a1a] px-1 text-center font-mono text-xs text-[#efefef]"
+                    />
+                  </div>
+                </div>
+
+                <label className="flex items-center justify-between gap-2 text-[11px] text-[#cfcfcf]">
+                  <span>Overlap (inches)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={posterOverlapInches}
+                    onChange={(e) => {
+                      const val = Math.max(0, Math.min(1, Number(e.target.value) || 0));
+                      setPosterOverlapInches(val);
+                      setSheetIndex(0);
+                    }}
+                    data-testid="poster-overlap-input"
+                    className="h-7 w-16 rounded border border-[#4a4a4a] bg-[#1a1a1a] px-1.5 text-center font-mono text-xs text-[#efefef]"
+                  />
+                </label>
+
+                <label className="flex cursor-pointer items-center gap-2 text-[11.5px] text-[#dcdcdc]">
+                  <input
+                    type="checkbox"
+                    checked={posterCutMarks}
+                    onChange={(e) => setPosterCutMarks(e.target.checked)}
+                    data-testid="poster-cutmarks-toggle"
+                    className="h-3.5 w-3.5 accent-[var(--accent-color)]"
+                  />
+                  <span>Cut marks (corner trim guides)</span>
+                </label>
+
+                <label className="flex cursor-pointer items-center gap-2 text-[11.5px] text-[#dcdcdc]">
+                  <input
+                    type="checkbox"
+                    checked={posterLabels}
+                    onChange={(e) => setPosterLabels(e.target.checked)}
+                    data-testid="poster-labels-toggle"
+                    className="h-3.5 w-3.5 accent-[var(--accent-color)]"
+                  />
+                  <span>Labels (filename &amp; tile coordinates)</span>
+                </label>
+
+                <label className="flex cursor-pointer items-center gap-2 text-[11.5px] text-[#dcdcdc]">
+                  <input
+                    type="checkbox"
+                    checked={posterTileOnlyLarge}
+                    onChange={(e) => {
+                      setPosterTileOnlyLarge(e.target.checked);
+                      setSheetIndex(0);
+                    }}
+                    className="h-3.5 w-3.5 accent-[var(--accent-color)]"
+                  />
+                  <span>Tile only large pages</span>
+                </label>
+              </div>
+            )}
+
+            {/* Booklet Controls */}
             {layoutMode === 'booklet' && (
               <div className="space-y-2.5 border-t border-[#343434] pt-3" data-testid="booklet-options-panel">
                 <label className="block space-y-1 text-[11px] text-[#cfcfcf]">
@@ -714,7 +1100,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                       setSheetIndex(0);
                     }}
                     data-testid="booklet-sheet-from"
-                    className="h-7 w-14 rounded border border-[#4a4a4a] bg-[#1a1a1a] px-1.5 text-center font-mono text-xs text-[#efefef] focus:border-[var(--accent-color)] focus:outline-none"
+                    className="h-7 w-14 rounded border border-[#4a4a4a] bg-[#1a1a1a] px-1.5 text-center font-mono text-xs text-[#efefef]"
                   />
                   <span>to</span>
                   <input
@@ -731,7 +1117,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                       setSheetIndex(0);
                     }}
                     data-testid="booklet-sheet-to"
-                    className="h-7 w-14 rounded border border-[#4a4a4a] bg-[#1a1a1a] px-1.5 text-center font-mono text-xs text-[#efefef] focus:border-[var(--accent-color)] focus:outline-none"
+                    className="h-7 w-14 rounded border border-[#4a4a4a] bg-[#1a1a1a] px-1.5 text-center font-mono text-xs text-[#efefef]"
                   />
                 </div>
 
@@ -823,7 +1209,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                   value={subset}
                   onChange={(e) => setSubset(e.target.value as PrintSubset)}
                   data-testid="print-subset"
-                  className="h-8 flex-1 rounded border border-[#4a4a4a] bg-[#1a1a1a] px-2 text-xs text-[#efefef] focus:border-[var(--accent-color)] focus:outline-none"
+                  className="h-8 flex-1 rounded border border-[#4a4a4a] bg-[#1a1a1a] px-2 text-xs text-[#efefef]"
                 >
                   <option value="all">All pages in range</option>
                   <option value="odd">Odd pages only</option>
@@ -850,7 +1236,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                   value={paper}
                   onChange={(e) => setPaper(e.target.value as PrintPaperSize)}
                   data-testid="print-paper"
-                  className="h-8 w-full rounded border border-[#4a4a4a] bg-[#1a1a1a] px-2 text-xs text-[#efefef] focus:border-[var(--accent-color)] focus:outline-none"
+                  className="h-8 w-full rounded border border-[#4a4a4a] bg-[#1a1a1a] px-2 text-xs text-[#efefef]"
                 >
                   <option value="letter">Letter (8.5×11&quot;)</option>
                   <option value="a4">A4 (210×297 mm)</option>
@@ -865,7 +1251,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                   disabled={layoutMode === 'booklet'}
                   onChange={(e) => setOrientation(e.target.value as PrintOrientation)}
                   data-testid="print-orientation"
-                  className="h-8 w-full rounded border border-[#4a4a4a] bg-[#1a1a1a] px-2 text-xs text-[#efefef] focus:border-[var(--accent-color)] focus:outline-none disabled:opacity-60"
+                  className="h-8 w-full rounded border border-[#4a4a4a] bg-[#1a1a1a] px-2 text-xs text-[#efefef] disabled:opacity-60"
                 >
                   <option value="portrait">Portrait</option>
                   <option value="landscape">Landscape</option>
@@ -877,7 +1263,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                 <select
                   value={margins}
                   onChange={(e) => setMargins(e.target.value as PrintMarginPreset)}
-                  className="h-8 w-full rounded border border-[#4a4a4a] bg-[#1a1a1a] px-2 text-xs text-[#efefef] focus:border-[var(--accent-color)] focus:outline-none"
+                  className="h-8 w-full rounded border border-[#4a4a4a] bg-[#1a1a1a] px-2 text-xs text-[#efefef]"
                 >
                   <option value="none">None (0 in)</option>
                   <option value="small">Small (0.25 in)</option>
@@ -885,13 +1271,13 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                 </select>
               </label>
 
-              {layoutMode !== 'booklet' && (
+              {(layoutMode === 'size' || layoutMode === 'multiple') && (
                 <label className="space-y-1 text-[11px] text-[#cfcfcf]">
                   <span>Page Scaling</span>
                   <select
                     value={scaleMode}
                     onChange={(e) => setScaleMode(e.target.value as PrintScaleMode)}
-                    className="h-8 w-full rounded border border-[#4a4a4a] bg-[#1a1a1a] px-2 text-xs text-[#efefef] focus:border-[var(--accent-color)] focus:outline-none"
+                    className="h-8 w-full rounded border border-[#4a4a4a] bg-[#1a1a1a] px-2 text-xs text-[#efefef]"
                   >
                     <option value="fit">Fit to cell</option>
                     <option value="actual">Actual size (max fit)</option>
@@ -902,16 +1288,18 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
             {/* Toggles */}
             <div className="space-y-2 border-t border-[#343434] pt-3">
-              <label className="flex cursor-pointer items-center gap-2 text-xs text-[#dcdcdc]">
-                <input
-                  type="checkbox"
-                  checked={drawBorders}
-                  onChange={(e) => setDrawBorders(e.target.checked)}
-                  data-testid="print-borders-toggle"
-                  className="h-3.5 w-3.5 accent-[var(--accent-color)]"
-                />
-                <span>Print page border</span>
-              </label>
+              {layoutMode !== 'poster' && (
+                <label className="flex cursor-pointer items-center gap-2 text-xs text-[#dcdcdc]">
+                  <input
+                    type="checkbox"
+                    checked={drawBorders}
+                    onChange={(e) => setDrawBorders(e.target.checked)}
+                    data-testid="print-borders-toggle"
+                    className="h-3.5 w-3.5 accent-[var(--accent-color)]"
+                  />
+                  <span>Print page border</span>
+                </label>
+              )}
               <label className="flex cursor-pointer items-center gap-2 text-xs text-[#dcdcdc]">
                 <input
                   type="checkbox"
@@ -952,6 +1340,46 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
               </div>
             )}
 
+            {layoutMode === 'poster' && activePosterTile && (
+              <div className="mb-3 flex flex-wrap items-center justify-center gap-2">
+                <div className="flex items-center gap-1.5 rounded-md border border-[#3d3d3d] bg-[#262626] px-2.5 py-1 text-[11px] text-[#e4e4e4]">
+                  <span className="font-semibold text-[var(--accent-color)]">
+                    Page {activePosterTile.pageNumber}
+                  </span>
+                  <span className="text-[#6b6b6b]">·</span>
+                  <span className="font-mono">
+                    Tile ({activePosterTile.tile.row},{activePosterTile.tile.col}) of {activePosterTile.tile.rows}×{activePosterTile.tile.cols}
+                  </span>
+                </div>
+                <div className="flex items-center gap-0.5 rounded-md border border-[#3d3d3d] bg-[#262626] p-0.5 text-[10.5px]">
+                  <button
+                    type="button"
+                    onClick={() => setPosterPreviewView('grid')}
+                    data-testid="poster-view-grid"
+                    className={`rounded px-2 py-0.5 font-medium cursor-pointer ${
+                      posterPreviewView === 'grid'
+                        ? 'bg-[var(--accent-color)] text-white'
+                        : 'text-[#bcbcbc] hover:text-white'
+                    }`}
+                  >
+                    Grid Overview
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPosterPreviewView('tile')}
+                    data-testid="poster-view-tile"
+                    className={`rounded px-2 py-0.5 font-medium cursor-pointer ${
+                      posterPreviewView === 'tile'
+                        ? 'bg-[var(--accent-color)] text-white'
+                        : 'text-[#bcbcbc] hover:text-white'
+                    }`}
+                  >
+                    Single Tile
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="relative flex flex-1 items-center justify-center">
               {totalSheets > 0 ? (
                 <canvas
@@ -985,11 +1413,13 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                 <ChevronLeft className="h-3.5 w-3.5" />
               </button>
               <span
-                className="min-w-[130px] text-center font-mono text-[11px]"
+                className="min-w-[140px] text-center font-mono text-[11px]"
                 data-testid="print-sheet-indicator"
               >
                 {layoutMode === 'booklet' && activeSpread
                   ? `Side ${safeSheetIdx + 1} / ${totalSheets} (${activeSpread.side})`
+                  : layoutMode === 'poster' && activePosterTile
+                  ? `Tile ${safeSheetIdx + 1} / ${totalSheets} (${activePosterTile.tile.row},${activePosterTile.tile.col})`
                   : `Sheet ${totalSheets > 0 ? safeSheetIdx + 1 : 0} / ${totalSheets}`}
               </span>
               <button
@@ -1011,6 +1441,8 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
           <div className="text-[11px] text-[#a0a0a0]">
             {layoutMode === 'booklet' && activeSpread
               ? `Binding: ${bookletBinding === 'left' ? 'Left (LTR)' : 'Right (RTL)'} · Spread: ${formatSlot(activeSpread.leftPage)} | ${formatSlot(activeSpread.rightPage)}`
+              : layoutMode === 'poster' && activePosterTile
+              ? `Scale: ${posterTileScale}% · Overlap: ${posterOverlapInches}" · ${activePosterTile.tile.rows}×${activePosterTile.tile.cols} sheets per page`
               : activeSheetPages.length > 0
               ? `Sheet ${safeSheetIdx + 1} pages: ${activeSheetPages.join(', ')}`
               : 'Adjust page selection to preview output'}
@@ -1035,7 +1467,13 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
               ) : (
                 <Download className="h-3.5 w-3.5" />
               )}
-              <span>{layoutMode === 'booklet' ? 'Save Booklet PDF' : 'Save Print PDF'}</span>
+              <span>
+                {layoutMode === 'booklet'
+                  ? 'Save Booklet PDF'
+                  : layoutMode === 'poster'
+                  ? 'Save Poster PDF'
+                  : 'Save Print PDF'}
+              </span>
             </button>
             <button
               type="button"
@@ -1049,7 +1487,13 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
               ) : (
                 <Printer className="h-3.5 w-3.5" />
               )}
-              <span>{layoutMode === 'booklet' ? 'Print Booklet' : 'Print'}</span>
+              <span>
+                {layoutMode === 'booklet'
+                  ? 'Print Booklet'
+                  : layoutMode === 'poster'
+                  ? 'Print Poster'
+                  : 'Print'}
+              </span>
             </button>
           </div>
         </div>

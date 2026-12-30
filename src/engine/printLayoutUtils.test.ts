@@ -5,6 +5,7 @@ import {
   buildBookletSpreads,
   buildExportImageFileName,
   chunkIntoSheets,
+  computePosterTileGrid,
   computeSheetCellRects,
   fitPageInCell,
   formatExtractedTextAsMarkdown,
@@ -213,4 +214,43 @@ test('shouldAutoRotatePage detects landscape/portrait mismatch accurately', () =
   assert.equal(shouldAutoRotatePage(792, 612, 396, 612), true);
   assert.equal(shouldAutoRotatePage(612, 792, 396, 612), false);
 });
+
+test('computePosterTileGrid computes scaled multi-sheet grid, overlap offsets, and tileOnlyLargePages', () => {
+  const plan = computePosterTileGrid({
+    pageWidth: 612,
+    pageHeight: 792,
+    sheetWidth: 612,
+    sheetHeight: 792,
+    marginPt: 18,
+    tileScalePercent: 200,
+    overlapPt: 36,
+    tileOnlyLargePages: false,
+  });
+
+  assert.equal(plan.scaledWidth, 1224);
+  assert.equal(plan.scaledHeight, 1584);
+  assert.ok(plan.cols >= 2 && plan.rows >= 2);
+  assert.equal(plan.tiles.length, plan.rows * plan.cols);
+  assert.equal(plan.tiles[0].row, 1);
+  assert.equal(plan.tiles[0].col, 1);
+  assert.equal(plan.tiles[0].srcX, 0);
+  // Step X accounts for printable width minus 36pt overlap
+  assert.equal(plan.tiles[1].srcX, plan.printableWidth - 36);
+
+  // tileOnlyLargePages keeps a 100% page that fits inside printable area as a single tile
+  const single = computePosterTileGrid({
+    pageWidth: 500,
+    pageHeight: 650,
+    sheetWidth: 612,
+    sheetHeight: 792,
+    marginPt: 18,
+    tileScalePercent: 100,
+    overlapPt: 18,
+    tileOnlyLargePages: true,
+  });
+  assert.equal(single.rows, 1);
+  assert.equal(single.cols, 1);
+  assert.equal(single.tiles.length, 1);
+});
+
 

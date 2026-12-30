@@ -16,6 +16,7 @@ import { hexToRgbNorm } from './pdfUtils';
 import {
   buildBookletSpreads,
   chunkIntoSheets,
+  computePosterTileGrid,
   computeSheetCellRects,
   fitPageInCell,
   getMarginPoints,
@@ -1693,5 +1694,370 @@ export async function buildBookletPrintPdf(
 
   return outDoc.save({ useObjectStreams: true });
 }
+
+function wrapLinesSimple(text: string, maxChars: number): string[] {
+  const safe = text.replace(/[^\x20-\x7E\n]/g, '?');
+  const out: string[] = [];
+  for (const rawLine of safe.split(/\r?\n/)) {
+    const words = rawLine.trim().split(/\s+/).filter(Boolean);
+    if (words.length === 0) {
+      out.push('');
+      continue;
+    }
+    let line = '';
+    for (const w of words) {
+      if (!line) {
+        line = w;
+      } else if (line.length + 1 + w.length <= maxChars) {
+        line += ` ${w}`;
+      } else {
+        out.push(line);
+        line = w;
+      }
+    }
+    if (line) out.push(line);
+  }
+  return out;
+}
+
+/**
+ * Generates a formatted Acrobat-style Comments Summary PDF offline with
+ * document totals, status badges, timestamps, and indented reply threads.
+ */
+export async function buildCommentsSummaryPdf(
+  fileName: string,
+  pageCount: number,
+  annotations: PdfAnnotation[]
+): Promise<Uint8Array> {
+  const doc = await PDFDocument.create();
+  const fontRegular = await doc.embedFont(StandardFonts.Helvetica);
+  const fontBold = await doc.embedFont(StandardFonts.HelveticaBold);
+
+  const pageW = 612;
+  const pageH = 792;
+  const margin = 44;
+  const contentW = pageW - margin * 2;
+
+  let page = doc.addPage([pageW, pageH]);
+  let cursorY = pageH - margin;
+
+  const ensureSpace = (needed: number) => {
+    if (cursorY - needed < margin + 18) {
+      page = doc.addPage([pageW, pageH]);
+      cursorY = pageH - margin;
+    }
+  };
+
+  // Header Banner
+  page.drawRectangle({
+    x: 0,
+    y: pageH - 76,
+    width: pageW,
+    height: 76,
+    color: rgb(0.16, 0.17, 0.2),
+  });
+  page.drawText('Comments Summary Report', {
+    x: margin,
+    y: pageH - 36,
+    size: 18,
+    font: fontBold,
+    color: rgb(1, 1, 1),
+  });
+  const safeFile = fileName.replace(/[^\x20-\x7E]/g, '_');
+  page.drawText(`${safeFile}  |  ${pageCount} pages  |  Generated ${new Date().toISOString().slice(0, 10)}`, {
+    x: margin,
+    y: pageH - 56,
+    size: 9,
+    font: fontRegular,
+    color: rgb(0.76, 0.79, 0.84),
+  });
+
+  cursorY = pageH - 102;
+
+  // Stats Box
+  const resolvedCount = annotations.filter((a) => a.resolved).length;
+  const replyCount = annotations.reduce((sum, a) => sum + (a.replies?.length ?? 0), 0);
+  page.drawRectangle({
+    x: margin,
+    y: cursorY - 34,
+    width: contentW,
+    height: 38,
+    color: rgb(0.95, 0.96, 0.97),
+    borderColor: rgb(0.82, 0.84, 0.88),
+    borderWidth: 0.75,
+  });
+  page.drawText(
+    `Total Comments: ${annotations.length}    |    Open: ${annotations.length - resolvedCount}    |    Resolved: ${resolvedCount}    |    Replies: ${replyCount}`,
+    {
+      x: margin + 12,
+      y: cursorY - 19,
+      size: 9.5,
+      font: fontBold,
+      color: rgb(0.18, 0.2, 0.24),
+    }
+  );
+  cursorY -= 54;
+
+  if (annotations.length === 0) {
+    page.drawText('No comments or annotations recorded in this document.', {
+      x: margin,
+      y: cursorY,
+      size: 10,
+      font: fontRegular,
+      color: rgb(0.4, 0.42, 0.48),
+    });
+    return doc.save({ useObjectStreams: true });
+  }
+
+  const byPage = new Map<number, PdfAnnotation[]>();
+  for (const ann of annotations) {
+    const list = byPage.get(ann.pageNumber) ?? [];
+    list.push(ann);
+    byPage.set(ann.pageNumber, list);
+  }
+
+  const sortedPages = Array.from(byPage.keys()).sort((a, b) => a - b);
+  for (const pNum of sortedPages) {
+    ensureSpace(44);
+    page.drawText(`Page ${pNum}`, {
+      x: margin,
+      y: cursorY,
+      size: 12,
+      font: fontBold,
+      color: rgb(0.88, 0.3, 0.23),
+    });
+    page.drawLine({
+      start: { x: margin, y: cursorY - 5 },
+      end: { x: margin + contentW, y: cursorY - 5 },
+      thickness: 0.8,
+      color: rgb(0.85, 0.87, 0.9),
+    });
+    cursorY -= 20;
+
+    const list = byPage.get(pNum) ?? [];
+    for (const ann of list) {
+      const statusLabel = (ann.status || 'open').toUpperCase() + (ann.resolved ? ' [RESOLVED]' : '');
+      const headerLine = `[${ann.type.toUpperCase()}]  ${(ann.author || 'Reviewer').replace(/[^\x20-\x7E]/g, '')}  -  ${statusLabel}`;
+      const bodyRaw = ann.stampLabel
+        ? `Stamp: ${ann.stampLabel}${ann.stampSubtext ? ` (${ann.stampSubtext})` : ''}`
+        : ann.text?.trim() || (ann.type === 'redact' ? 'Marked for redaction' : `${ann.type} markup`);
+      const bodyLines = wrapLinesSimple(bodyRaw, 84);
+      const replyBlocks = (ann.replies ?? []).map((r) => ({
+        author: r.author.replace(/[^\x20-\x7E]/g, ''),
+        lines: wrapLinesSimple(r.text, 76),
+      }));
+
+      const cardHeight =
+        28 +
+        bodyLines.length * 12 +
+        replyBlocks.reduce((acc, rb) => acc + 14 + rb.lines.length * 11, 0);
+
+      ensureSpace(cardHeight + 10);
+
+      page.drawRectangle({
+        x: margin,
+        y: cursorY - cardHeight,
+        width: contentW,
+        height: cardHeight,
+        color: ann.resolved ? rgb(0.95, 0.98, 0.96) : rgb(0.99, 0.99, 1),
+        borderColor: rgb(0.82, 0.84, 0.88),
+        borderWidth: 0.6,
+      });
+
+      const dotRgb = hexToRgbNorm(ann.type === 'redact' ? '#111827' : ann.color);
+      page.drawRectangle({
+        x: margin,
+        y: cursorY - cardHeight,
+        width: 4,
+        height: cardHeight,
+        color: rgb(dotRgb.r, dotRgb.g, dotRgb.b),
+      });
+
+      page.drawText(headerLine.slice(0, 95), {
+        x: margin + 12,
+        y: cursorY - 14,
+        size: 8.5,
+        font: fontBold,
+        color: rgb(0.2, 0.23, 0.28),
+      });
+
+      let lineY = cursorY - 27;
+      for (const bl of bodyLines) {
+        page.drawText(bl, {
+          x: margin + 12,
+          y: lineY,
+          size: 9,
+          font: fontRegular,
+          color: rgb(0.12, 0.14, 0.18),
+        });
+        lineY -= 12;
+      }
+
+      for (const rb of replyBlocks) {
+        page.drawText(`Reply - ${rb.author}:`, {
+          x: margin + 24,
+          y: lineY - 2,
+          size: 8,
+          font: fontBold,
+          color: rgb(0.32, 0.36, 0.44),
+        });
+        lineY -= 13;
+        for (const rl of rb.lines) {
+          page.drawText(rl, {
+            x: margin + 24,
+            y: lineY,
+            size: 8.2,
+            font: fontRegular,
+            color: rgb(0.25, 0.28, 0.35),
+          });
+          lineY -= 11;
+        }
+      }
+
+      cursorY -= cardHeight + 10;
+    }
+    cursorY -= 8;
+  }
+
+  return doc.save({ useObjectStreams: true });
+}
+
+export interface PosterPrintPdfOptions {
+  pageNumbers: number[];
+  paper: PrintPaperSize;
+  orientation: PrintOrientation;
+  margins: PrintMarginPreset;
+  tileScalePercent: number;
+  overlapInches: number;
+  cutMarks: boolean;
+  labels: boolean;
+  tileOnlyLargePages: boolean;
+  fileName?: string;
+}
+
+/**
+ * Generates a lossless vector tiled Poster PDF matching Adobe Acrobat's
+ * Print > Poster mode (scalable tiles, overlap, corner cut marks, and tile labels).
+ */
+export async function buildPosterPrintPdf(
+  sourceBytes: Uint8Array,
+  options: PosterPrintPdfOptions
+): Promise<Uint8Array> {
+  const srcDoc = await PDFDocument.load(sourceBytes, { ignoreEncryption: true });
+  const totalPages = srcDoc.getPageCount();
+  const validPages = options.pageNumbers.filter((p) => p >= 1 && p <= totalPages);
+  if (validPages.length === 0) {
+    throw new Error('No valid pages selected for poster tiling.');
+  }
+
+  const outDoc = await PDFDocument.create();
+  const labelFont = await outDoc.embedFont(StandardFonts.Helvetica);
+  const { width: sheetW, height: sheetH } = getPaperDimensionsPt(
+    options.paper,
+    options.orientation
+  );
+  const marginPt = getMarginPoints(options.margins);
+  const overlapPt = Math.max(0, options.overlapInches * 72);
+  const scale = Math.min(5, Math.max(1, options.tileScalePercent / 100));
+
+  for (const pNum of validPages) {
+    const srcPage = srcDoc.getPage(pNum - 1);
+    const embedded = await outDoc.embedPage(srcPage);
+    const plan = computePosterTileGrid({
+      pageWidth: embedded.width,
+      pageHeight: embedded.height,
+      sheetWidth: sheetW,
+      sheetHeight: sheetH,
+      marginPt,
+      tileScalePercent: options.tileScalePercent,
+      overlapPt,
+      tileOnlyLargePages: options.tileOnlyLargePages,
+    });
+
+    for (const tile of plan.tiles) {
+      const outPage = outDoc.addPage([sheetW, sheetH]);
+      outPage.drawRectangle({
+        x: 0,
+        y: 0,
+        width: sheetW,
+        height: sheetH,
+        color: rgb(1, 1, 1),
+      });
+
+      // Position scaled source page so tile (srcX, srcY) maps to top-left of printable area
+      const drawW = embedded.width * scale;
+      const drawH = embedded.height * scale;
+      const originX = marginPt - tile.srcX;
+      const originY = sheetH - marginPt + tile.srcY - drawH;
+
+      outPage.drawPage(embedded, {
+        x: originX,
+        y: originY,
+        width: drawW,
+        height: drawH,
+      });
+
+      // Mask outer margins with clean white strips so overlap stays inside printable box
+      if (marginPt > 0) {
+        outPage.drawRectangle({ x: 0, y: 0, width: marginPt, height: sheetH, color: rgb(1, 1, 1) });
+        outPage.drawRectangle({
+          x: sheetW - marginPt,
+          y: 0,
+          width: marginPt,
+          height: sheetH,
+          color: rgb(1, 1, 1),
+        });
+        outPage.drawRectangle({
+          x: 0,
+          y: sheetH - marginPt,
+          width: sheetW,
+          height: marginPt,
+          color: rgb(1, 1, 1),
+        });
+        outPage.drawRectangle({ x: 0, y: 0, width: sheetW, height: marginPt, color: rgb(1, 1, 1) });
+      }
+
+      if (options.cutMarks) {
+        const markLen = 10;
+        const left = marginPt;
+        const right = marginPt + tile.contentW;
+        const top = sheetH - marginPt;
+        const bottom = sheetH - marginPt - tile.contentH;
+        const color = rgb(0.25, 0.25, 0.25);
+        const corners = [
+          [left - markLen, top, left - 2, top],
+          [left, top + 2, left, top + markLen],
+          [right + 2, top, right + markLen, top],
+          [right, top + 2, right, top + markLen],
+          [left - markLen, bottom, left - 2, bottom],
+          [left, bottom - 2, left, bottom - markLen],
+          [right + 2, bottom, right + markLen, bottom],
+          [right, bottom - 2, right, bottom - markLen],
+        ];
+        for (const [x1, y1, x2, y2] of corners) {
+          outPage.drawLine({ start: { x: x1, y: y1 }, end: { x: x2, y: y2 }, thickness: 0.6, color });
+        }
+      }
+
+      if (options.labels) {
+        const safeName = (options.fileName || 'Document').replace(/[^\x20-\x7E]/g, '_');
+        const label = `${safeName}  |  Page ${pNum}  |  Tile (${tile.row},${tile.col}) of ${tile.rows}x${tile.cols}`;
+        const labelX = options.cutMarks
+          ? Math.max(16, marginPt + 10)
+          : Math.max(8, marginPt);
+        outPage.drawText(label.slice(0, 96), {
+          x: labelX,
+          y: sheetH - Math.max(11, marginPt * 0.58),
+          size: 7.5,
+          font: labelFont,
+          color: rgb(0.32, 0.35, 0.4),
+        });
+      }
+    }
+  }
+
+  return outDoc.save({ useObjectStreams: true });
+}
+
 
 

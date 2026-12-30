@@ -427,12 +427,143 @@ export function parseImportedAnnotationsJson(
           : undefined,
       backgroundColor:
         typeof item.backgroundColor === 'string' ? item.backgroundColor : undefined,
+      resolved: typeof item.resolved === 'boolean' ? item.resolved : undefined,
+      status:
+        item.status === 'open' ||
+        item.status === 'accepted' ||
+        item.status === 'rejected' ||
+        item.status === 'completed' ||
+        item.status === 'cancelled'
+          ? item.status
+          : undefined,
+      replies: Array.isArray(item.replies)
+        ? item.replies
+            .filter(
+              (r: any) =>
+                r && typeof r === 'object' && typeof r.text === 'string' && r.text.trim().length > 0
+            )
+            .map((r: any, rIdx: number) => ({
+              id: typeof r.id === 'string' && r.id ? r.id : `rep-${Date.now()}-${i}-${rIdx}`,
+              author: typeof r.author === 'string' && r.author.trim() ? r.author.trim() : 'Reviewer',
+              text: r.text.trim(),
+              createdAt:
+                typeof r.createdAt === 'string' ? r.createdAt : new Date().toISOString(),
+            }))
+        : undefined,
       author: typeof item.author === 'string' ? item.author : 'Imported',
       createdAt: typeof item.createdAt === 'string' ? item.createdAt : new Date().toISOString(),
     });
   }
 
   return result;
+}
+
+function escapeCsvCell(value: string): string {
+  const normalized = value.replace(/\r?\n/g, ' ');
+  if (/[",]/.test(normalized)) {
+    return `"${normalized.replace(/"/g, '""')}"`;
+  }
+  return normalized;
+}
+
+export function exportAnnotationsToCsv(
+  fileName: string,
+  annotations: PdfAnnotation[]
+): string {
+  const header = ['Document', 'Page', 'Type', 'Author', 'Status', 'Resolved', 'Created', 'Text', 'Replies'];
+  const rows = [header.map(escapeCsvCell).join(',')];
+
+  const sorted = [...annotations].sort((a, b) => a.pageNumber - b.pageNumber);
+  for (const ann of sorted) {
+    const bodyText = ann.stampLabel
+      ? `Stamp: ${ann.stampLabel}${ann.stampSubtext ? ` (${ann.stampSubtext})` : ''}`
+      : ann.text?.trim() || (ann.type === 'redact' ? 'Redacted region' : `${ann.type} markup`);
+    const repliesText = (ann.replies ?? [])
+      .map((r) => `${r.author}: ${r.text}`)
+      .join(' | ');
+    rows.push(
+      [
+        fileName,
+        String(ann.pageNumber),
+        ann.type,
+        ann.author || 'Unknown',
+        ann.status || 'open',
+        ann.resolved ? 'Yes' : 'No',
+        ann.createdAt ? ann.createdAt.slice(0, 19).replace('T', ' ') : '',
+        bodyText,
+        repliesText,
+      ]
+        .map(escapeCsvCell)
+        .join(',')
+    );
+  }
+
+  return rows.join('\r\n');
+}
+
+export type ReviewTypeFilter = 'all' | 'markup' | 'notes' | 'stamps' | 'shapes' | 'redact';
+export type ReviewStatusFilter =
+  | 'all'
+  | 'unresolved'
+  | 'resolved'
+  | 'open'
+  | 'accepted'
+  | 'rejected'
+  | 'completed'
+  | 'cancelled';
+export type ReviewSortOrder = 'page' | 'newest' | 'type';
+
+export function filterAndSortReviewAnnotations(
+  annotations: PdfAnnotation[],
+  options: {
+    query: string;
+    typeFilter: ReviewTypeFilter;
+    statusFilter: ReviewStatusFilter;
+    sortOrder: ReviewSortOrder;
+  }
+): PdfAnnotation[] {
+  const q = options.query.trim().toLowerCase();
+  const filtered = annotations.filter((ann) => {
+    if (options.typeFilter === 'markup') {
+      if (!['highlight', 'underline', 'strikethrough'].includes(ann.type)) return false;
+    } else if (options.typeFilter === 'notes') {
+      if (!['note', 'text'].includes(ann.type)) return false;
+    } else if (options.typeFilter === 'stamps') {
+      if (!['stamp', 'signature', 'image'].includes(ann.type)) return false;
+    } else if (options.typeFilter === 'shapes') {
+      if (!['freehand', 'rectangle', 'circle', 'arrow', 'line'].includes(ann.type)) return false;
+    } else if (options.typeFilter === 'redact') {
+      if (ann.type !== 'redact') return false;
+    }
+
+    const st = ann.status || 'open';
+    if (options.statusFilter === 'resolved' && !ann.resolved) return false;
+    if (options.statusFilter === 'unresolved' && ann.resolved) return false;
+    if (
+      options.statusFilter !== 'all' &&
+      options.statusFilter !== 'resolved' &&
+      options.statusFilter !== 'unresolved' &&
+      st !== options.statusFilter
+    ) {
+      return false;
+    }
+
+    if (!q) return true;
+    const replyHay = (ann.replies ?? []).map((r) => `${r.author} ${r.text}`).join(' ');
+    const hay = `${ann.type} ${ann.author} ${st} ${ann.text || ''} ${ann.stampLabel || ''} ${ann.stampSubtext || ''} ${replyHay} p.${ann.pageNumber}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  return filtered.sort((a, b) => {
+    if (options.sortOrder === 'newest') {
+      return (b.createdAt || '').localeCompare(a.createdAt || '');
+    }
+    if (options.sortOrder === 'type') {
+      const cmp = a.type.localeCompare(b.type);
+      return cmp !== 0 ? cmp : a.pageNumber - b.pageNumber;
+    }
+    return a.pageNumber - b.pageNumber || (a.createdAt || '').localeCompare(b.createdAt || '');
+  });
 }
 
 export function sanitizeSafeExternalUrl(raw: string | undefined): string | null {

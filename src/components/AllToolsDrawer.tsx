@@ -15,6 +15,7 @@ import {
   Layers,
   LayoutGrid,
   Lock,
+  MessageSquare,
   MessageSquarePlus,
   Printer,
   Scissors,
@@ -32,6 +33,7 @@ export interface AllToolsDrawerProps {
   onSelectAction: (
     actionId:
       | 'comment'
+      | 'comments-hub'
       | 'text'
       | 'highlight'
       | 'image'
@@ -70,6 +72,7 @@ const GROUPS: Array<{ title: string; items: ToolItem[] }> = [
     title: 'Edit & Markup',
     items: [
       { id: 'comment', label: 'Comment', desc: 'Notes, shapes & pencil', icon: MessageSquarePlus, color: '#f59e0b', needsDoc: true },
+      { id: 'comments-hub', label: 'Comments Hub', desc: 'Threads, status, CSV & PDF', icon: MessageSquare, color: '#fbbf24', needsDoc: true },
       { id: 'text', label: 'Add Text Box', desc: 'Rich formatted text', icon: Type, color: '#e14d3b', needsDoc: true },
       { id: 'highlight', label: 'Highlight', desc: 'Snap markup to text', icon: Highlighter, color: '#facc15', needsDoc: true },
       { id: 'snapshot', label: 'Area Snapshot', desc: 'Copy or save PDF region', icon: Camera, color: '#38bdf8', needsDoc: true },
@@ -93,7 +96,7 @@ const GROUPS: Array<{ title: string; items: ToolItem[] }> = [
       { id: 'merge', label: 'Combine Files', desc: 'Merge multiple PDFs', icon: FolderPlus, color: '#818cf8', needsDoc: false },
       { id: 'create', label: 'Create PDF', desc: 'From PNG, JPEG or TXT', icon: FilePlus2, color: '#c084fc', needsDoc: false },
       { id: 'export', label: 'Export & Flatten', desc: 'PNG, JPEG, ZIP, TXT, MD', icon: ImageDown, color: '#38bdf8', needsDoc: true },
-      { id: 'print', label: 'Print Preview', desc: 'Size, N-up & Booklet', icon: Printer, color: '#94a3b8', needsDoc: true },
+      { id: 'print', label: 'Print Preview', desc: 'Size, Poster, N-up & Booklet', icon: Printer, color: '#94a3b8', needsDoc: true },
     ],
   },
   {

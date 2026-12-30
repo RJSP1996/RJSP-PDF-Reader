@@ -1,4 +1,7 @@
-# RJSP PDF Reader — Feature Reference (v1.9.0)
+# RJSP PDF Reader — Feature Reference (v2.0.0)
+
+- **Comments Review Hub (Acrobat-Style)**: Tabbed right-panel review hub with live open/resolved/reply counts, search across comment text/authors/replies, status & type filters, sort order, Resolve/Reopen toggles, review status dropdowns (`open`, `accepted`, `rejected`, `completed`, `cancelled`), inline threaded replies, and one-click **Summary PDF**, **CSV**, **Markdown**, and **JSON** exports/imports.
+- **Print Studio with Size, Poster, Multiple (N-Up) & Booklet Modes**: Live preview Print dialog featuring Acrobat-style **Poster tiling** (100%–500% tile scale, overlap, cut marks, tile labels, tile only large pages, Grid Overview & Single Tile preview, lossless vector PDF save), N-Up sheets (2/4/6/9-up), and saddle-stitch Booklet imposition (Left/Right binding, Both/Front/Back subsets, sheet ranges, fold guide).
 
 - **Adobe Acrobat-Style Desktop Interface & All Tools Drawer**: Neutral matte dark grey workspace with unified menu bar (`File / Edit / View / Tools / Help`), collapsible searchable **All Tools** drawer, far-left vertical Quick-Tools rail, far-right vertical Document Panels rail, floating bottom-center reader HUD, and tabbed document strip.
 - **Interactive PDF Form Builder (Prepare Form)**: Create fillable ISO 32000-1 AcroForm **Text Fields** (single or multi-line), **Checkboxes**, and **Dropdown Selects** with click-to-place live PDF page preview — compatible with Adobe Acrobat, Microsoft Edge, Google Chrome, and RJSP PDF Reader.

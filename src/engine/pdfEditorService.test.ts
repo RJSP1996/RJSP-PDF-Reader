@@ -7,7 +7,9 @@ import {
   addAcroFormFieldsToPdf,
   applyWatermarkAndHeaders,
   buildBookletPrintPdf,
+  buildCommentsSummaryPdf,
   buildNUpPrintPdf,
+  buildPosterPrintPdf,
   createPdfFromLocalFiles,
   cropPdfPages,
   rebuildPdfWithOrder,
@@ -467,6 +469,72 @@ test('buildBookletPrintPdf creates saddle-stitch landscape spreads for both and 
   const frontDoc = await PDFDocument.load(frontBytes);
   assert.equal(frontDoc.getPageCount(), 2);
 });
+
+test('buildCommentsSummaryPdf produces a valid formatted summary PDF with replies and resolved status', async () => {
+  const bytes = await buildCommentsSummaryPdf('DesignSpec — v2.pdf', 12, [
+    {
+      id: 'sum-1',
+      pageNumber: 2,
+      type: 'note',
+      color: '#facc15',
+      opacity: 0.9,
+      strokeWidth: 2,
+      x: 0.1,
+      y: 0.15,
+      width: 0.03,
+      height: 0.03,
+      text: 'Verify thermal rating before final sign-off.',
+      author: 'Elena',
+      status: 'accepted',
+      resolved: true,
+      replies: [
+        {
+          id: 'r-1',
+          author: 'Marcus',
+          text: 'Confirmed 85C nominal in section 4.2.',
+          createdAt: '2026-12-30T10:00:00.000Z',
+        },
+      ],
+      createdAt: '2026-12-30T09:00:00.000Z',
+    },
+  ]);
+
+  const doc = await PDFDocument.load(bytes);
+  assert.equal(doc.getPageCount(), 1);
+  assert.ok(bytes.byteLength > 800);
+
+  // Confirm empty comments case also produces a clean 1-page PDF
+  const emptyBytes = await buildCommentsSummaryPdf('Empty.pdf', 3, []);
+  const emptyDoc = await PDFDocument.load(emptyBytes);
+  assert.equal(emptyDoc.getPageCount(), 1);
+});
+
+test('buildPosterPrintPdf tiles a Letter page at 200% scale with cut marks and labels', async () => {
+  const src = await PDFDocument.create();
+  const p = src.addPage([612, 792]);
+  p.drawText('Large Blueprint Poster', { x: 80, y: 400, size: 32 });
+  const srcBytes = await src.save();
+
+  const posterBytes = await buildPosterPrintPdf(srcBytes, {
+    pageNumbers: [1],
+    paper: 'letter',
+    orientation: 'portrait',
+    margins: 'small',
+    tileScalePercent: 200,
+    overlapInches: 0.25,
+    cutMarks: true,
+    labels: true,
+    tileOnlyLargePages: false,
+    fileName: 'Blueprint.pdf',
+  });
+
+  const outDoc = await PDFDocument.load(posterBytes);
+  assert.ok(outDoc.getPageCount() >= 4);
+  const { width, height } = outDoc.getPage(0).getSize();
+  assert.equal(Math.round(width), 612);
+  assert.equal(Math.round(height), 792);
+});
+
 
 
 

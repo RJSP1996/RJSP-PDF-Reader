@@ -8,7 +8,7 @@ export type PrintPaperSize = 'letter' | 'a4' | 'legal';
 export type PrintMarginPreset = 'none' | 'small' | 'standard';
 export type PrintScaleMode = 'fit' | 'actual';
 
-export type PrintLayoutMode = 'size' | 'multiple' | 'booklet';
+export type PrintLayoutMode = 'size' | 'multiple' | 'booklet' | 'poster';
 export type BookletSubset = 'both' | 'front' | 'back';
 export type BookletBinding = 'left' | 'right';
 
@@ -298,4 +298,126 @@ export function shouldAutoRotatePage(
   const rotatedScale = Math.min(cellWidth / safePH, cellHeight / safePW);
   return rotatedScale > normalScale * 1.05;
 }
+
+export interface PosterTileRect {
+  index: number; // 0-based sequential tile index
+  row: number; // 1-based row
+  col: number; // 1-based col
+  rows: number;
+  cols: number;
+  srcX: number; // Origin X in scaled source-page space (pt)
+  srcY: number; // Origin Y (top-down) in scaled source-page space (pt)
+  contentW: number; // Printable width of tile on output sheet (pt)
+  contentH: number; // Printable height of tile on output sheet (pt)
+}
+
+export interface PosterGridPlan {
+  rows: number;
+  cols: number;
+  scaledWidth: number;
+  scaledHeight: number;
+  printableWidth: number;
+  printableHeight: number;
+  tiles: PosterTileRect[];
+}
+
+/**
+ * Computes an Adobe Acrobat-style tiled Poster layout for printing a large PDF
+ * page across multiple physical sheets with configurable tile scale (100%-500%)
+ * and overlap (in points) for taping sheets together accurately.
+ */
+export function computePosterTileGrid(options: {
+  pageWidth: number;
+  pageHeight: number;
+  sheetWidth: number;
+  sheetHeight: number;
+  marginPt: number;
+  tileScalePercent: number;
+  overlapPt: number;
+  tileOnlyLargePages?: boolean;
+}): PosterGridPlan {
+  const safePW = Math.max(10, options.pageWidth);
+  const safePH = Math.max(10, options.pageHeight);
+  const scale = Math.min(5, Math.max(1, options.tileScalePercent / 100));
+  const scaledWidth = safePW * scale;
+  const scaledHeight = safePH * scale;
+
+  const printableWidth = Math.max(36, options.sheetWidth - options.marginPt * 2);
+  const printableHeight = Math.max(36, options.sheetHeight - options.marginPt * 2);
+  const maxOverlap = Math.min(printableWidth, printableHeight) * 0.4;
+  const overlapPt = Math.max(0, Math.min(maxOverlap, options.overlapPt));
+
+  if (
+    options.tileOnlyLargePages &&
+    scaledWidth <= printableWidth + 1 &&
+    scaledHeight <= printableHeight + 1
+  ) {
+    return {
+      rows: 1,
+      cols: 1,
+      scaledWidth,
+      scaledHeight,
+      printableWidth,
+      printableHeight,
+      tiles: [
+        {
+          index: 0,
+          row: 1,
+          col: 1,
+          rows: 1,
+          cols: 1,
+          srcX: 0,
+          srcY: 0,
+          contentW: scaledWidth,
+          contentH: scaledHeight,
+        },
+      ],
+    };
+  }
+
+  const stepX = Math.max(18, printableWidth - overlapPt);
+  const stepY = Math.max(18, printableHeight - overlapPt);
+
+  const cols =
+    scaledWidth <= printableWidth
+      ? 1
+      : 1 + Math.ceil((scaledWidth - printableWidth) / stepX);
+  const rows =
+    scaledHeight <= printableHeight
+      ? 1
+      : 1 + Math.ceil((scaledHeight - printableHeight) / stepY);
+
+  const tiles: PosterTileRect[] = [];
+  let index = 0;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const srcX = c * stepX;
+      const srcY = r * stepY;
+      const contentW = Math.min(printableWidth, Math.max(1, scaledWidth - srcX));
+      const contentH = Math.min(printableHeight, Math.max(1, scaledHeight - srcY));
+      tiles.push({
+        index: index++,
+        row: r + 1,
+        col: c + 1,
+        rows,
+        cols,
+        srcX,
+        srcY,
+        contentW,
+        contentH,
+      });
+    }
+  }
+
+  return {
+    rows,
+    cols,
+    scaledWidth,
+    scaledHeight,
+    printableWidth,
+    printableHeight,
+    tiles,
+  };
+}
+
 

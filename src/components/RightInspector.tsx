@@ -24,11 +24,16 @@ import {
   parseImportedAnnotationsJson,
 } from '../engine/pdfUtils';
 import { desktopBridge, triggerBrowserDownload } from '../services/desktopBridge';
+import { CommentsReviewHub } from './CommentsReviewHub';
 
 interface RightInspectorProps {
   doc: OpenDocumentTab;
   selectedAnnotationId: string | null;
   systemFonts?: SystemFontOption[];
+  defaultAuthorName?: string;
+  activeTab?: 'inspector' | 'comments';
+  onTabChange?: (tab: 'inspector' | 'comments') => void;
+  onNotice?: (msg: string) => void;
   onDetectSystemFonts?: () => void;
   onSelectAnnotation: (ann: PdfAnnotation) => void;
   onUpdateAnnotation: (id: string, patch: Partial<PdfAnnotation>) => void;
@@ -44,6 +49,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   doc,
   selectedAnnotationId,
   systemFonts = [],
+  defaultAuthorName = 'RJSP User',
+  activeTab: controlledTab,
+  onTabChange,
+  onNotice,
   onDetectSystemFonts,
   onSelectAnnotation,
   onUpdateAnnotation,
@@ -54,6 +63,12 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   onOpenPageTools,
   onOpenMetadataEditor,
 }) => {
+  const [internalTab, setInternalTab] = useState<'inspector' | 'comments'>('inspector');
+  const activeTab = controlledTab ?? internalTab;
+  const setTab = (next: 'inspector' | 'comments') => {
+    setInternalTab(next);
+    onTabChange?.(next);
+  };
   const jsonInputRef = useRef<HTMLInputElement>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const [annQuery, setAnnQuery] = useState('');
@@ -131,16 +146,57 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
       className="no-print flex w-72 shrink-0 flex-col border-l border-slate-200 bg-slate-100 text-xs dark:border-[#3e3e3e] dark:bg-[#262626]"
       data-testid="right-inspector"
     >
-      <div className="flex items-center justify-between border-b border-slate-200 px-3 py-2.5 dark:border-[#3e3e3e]">
-        <span className="font-display text-xs font-semibold text-slate-900 dark:text-[#f1f3f6]">
-          Document Inspector
-        </span>
-        <span className="font-mono-tabular text-[11px] text-slate-500 dark:text-[#8f96a3]">
+      <div className="flex items-center justify-between border-b border-slate-200 px-3 py-2 dark:border-[#3e3e3e]">
+        <div className="flex items-center gap-1 rounded-md bg-slate-200/80 p-0.5 dark:bg-[#1c1c1c]">
+          <button
+            type="button"
+            onClick={() => setTab('inspector')}
+            data-testid="right-tab-inspector"
+            className={`rounded px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+              activeTab === 'inspector'
+                ? 'bg-white text-slate-900 shadow-sm dark:bg-[#333333] dark:text-white'
+                : 'text-slate-600 hover:text-slate-900 dark:text-[#9ea4b0] dark:hover:text-white'
+            }`}
+          >
+            Inspector
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('comments')}
+            data-testid="right-tab-comments"
+            className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+              activeTab === 'comments'
+                ? 'bg-white text-slate-900 shadow-sm dark:bg-[#333333] dark:text-white'
+                : 'text-slate-600 hover:text-slate-900 dark:text-[#9ea4b0] dark:hover:text-white'
+            }`}
+          >
+            <span>Comments</span>
+            {doc.annotations.length > 0 && (
+              <span className="rounded bg-[var(--accent-soft)] px-1 font-mono text-[9.5px] text-[var(--accent-color)]">
+                {doc.annotations.length}
+              </span>
+            )}
+          </button>
+        </div>
+        <span className="font-mono-tabular text-[10px] text-slate-500 dark:text-[#8f96a3]">
           PDF {doc.metadata.pdfVersion}
         </span>
       </div>
 
       <div className="flex-1 space-y-5 overflow-y-auto p-3">
+        {activeTab === 'comments' ? (
+          <CommentsReviewHub
+            doc={doc}
+            defaultAuthorName={defaultAuthorName}
+            selectedAnnotationId={selectedAnnotationId}
+            onSelectAnnotation={onSelectAnnotation}
+            onUpdateAnnotation={onUpdateAnnotation}
+            onDeleteAnnotation={onDeleteAnnotation}
+            onImportAnnotations={onImportAnnotations}
+            onNotice={onNotice}
+          />
+        ) : (
+        <>
         {/* Document Properties */}
         <section>
           <div className="mb-2 flex items-center justify-between gap-1.5 font-semibold text-slate-700 dark:text-[#d4d4d4]">
@@ -675,6 +731,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             </div>
           )}
         </section>
+        </>
+        )}
       </div>
     </aside>
   );
