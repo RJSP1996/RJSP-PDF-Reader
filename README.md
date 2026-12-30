@@ -1,6 +1,6 @@
 # RJSP PDF Reader
 
-**Version:** 1.7.0  
+**Version:** 1.9.0  
 **Made by:** RJSP (Rodney Jan S. Parian)
 
 RJSP PDF Reader is a fast, lightweight, 100% offline Windows desktop PDF reader, annotator, and document toolkit built around **one shared UI implementation** across both the Web UI Preview and the native Windows desktop executable, designed with a familiar Adobe Acrobat-style dark grey workspace and searchable two-pane Preferences dialog.
@@ -12,13 +12,13 @@ RJSP PDF Reader is a fast, lightweight, 100% offline Windows desktop PDF reader,
 - **Fast Virtualized PDF Engine**: Local `pdfjs-dist` worker rendering with cancellation tokens, lazy page bitmap cleanup, clickable internal & safe external hyperlinks, selectable text layer, Hand Tool drag panning, and high-DPI scaling.
 - **PDF Security, Comparison, Metadata & Pro Toolkit**: Offline RC4-40/RC4-128 **Unlock & Protect PDFs**, **Metadata & Custom Outline Bookmark Editor**, **Side-by-Side PDF Compare with Pixel Diff Overlay**, installed computer font detection (`fontkit` TrueType/OpenType PDF embedding), undo/redo history, draggable & resizable annotations and PNG/JPEG images, rich multi-line text boxes, rubber stamps, visual redaction boxes with permanent rasterization, annotation & AcroForm flattening, interactive PDF form filling & saving, Visual Page Crop tool, drag-reorder page organizer, and watermarks/headers/page numbering.
 - **Dual Windows Distribution**:
-  - **Offline Windows Installer (`RJSP-PDF-Reader-Setup-1.7.0-x64.exe`)** — safe per-user or all-users NSIS installer with `Open with` & Explorer right-click menu ("Open with RJSP PDF Reader")
-  - **Portable Edition (`RJSP-PDF-Reader-Portable-1.7.0-x64.exe`)**
+  - **Offline Windows Installer (`RJSP-PDF-Reader-Setup-1.9.0-x64.exe`)** — safe per-user or all-users NSIS installer with `Open with` & Explorer right-click menu ("Open with RJSP PDF Reader")
+  - **Portable Edition (`RJSP-PDF-Reader-Portable-1.9.0-x64.exe`)**
 
 ## Building the Windows Installer & Portable EXE
 
-1. Extract `RJSP-PDF-Reader-Build-Kit-v1.7.0.zip`.
+1. Extract `RJSP-PDF-Reader-Build-Kit-v1.9.0.zip`.
 2. Double-click `build-kit\build-windows.bat` (or run `powershell -ExecutionPolicy Bypass -File build-kit\build-windows.ps1`).
 3. Collect the compiled executables in `release\`:
-   - `RJSP-PDF-Reader-Setup-1.7.0-x64.exe`
-   - `RJSP-PDF-Reader-Portable-1.7.0-x64.exe`
+   - `RJSP-PDF-Reader-Setup-1.9.0-x64.exe`
+   - `RJSP-PDF-Reader-Portable-1.9.0-x64.exe`

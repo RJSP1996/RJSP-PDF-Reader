@@ -1,8 +1,8 @@
 {
   "name": "RJSP PDF Reader",
   "shortName": "RJSP PDF Reader",
-  "version": "1.7.0",
-  "build": "2026.12.30.9",
+  "version": "1.9.0",
+  "build": "2026.12.30.11",
   "author": "RJSP (Rodney Jan S. Parian)",
   "copyright": "Copyright © 2026 RJSP (Rodney Jan S. Parian). All rights reserved.",
   "appId": "com.rjsp.pdfreader"

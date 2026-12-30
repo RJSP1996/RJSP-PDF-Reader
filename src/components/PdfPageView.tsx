@@ -13,6 +13,7 @@ import type {
 import { clampNormCoord, computeBoundingRect, mergeLineRects } from '../engine/pdfUtils';
 import { resizeAnnotation, translateAnnotation } from '../engine/annotationHistory';
 import { extractPageLinks } from '../engine/pdfDocumentService';
+import { computeSnapshotPixelRect } from '../engine/pdfUtils';
 
 interface PdfPageViewProps {
   proxy: PDFDocumentProxy;
@@ -51,6 +52,7 @@ interface PdfPageViewProps {
   showPageGrid?: boolean;
   warnExternalLinks?: boolean;
   onRequestExternalLink?: (url: string) => void;
+  onSnapshotCaptured?: (pageNumber: number, blob: Blob, widthPx: number, heightPx: number) => void;
 }
 
 export const PdfPageView: React.FC<PdfPageViewProps> = ({
@@ -90,6 +92,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
   showPageGrid = false,
   warnExternalLinks = false,
   onRequestExternalLink,
+  onSnapshotCaptured,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textLayerRef = useRef<HTMLDivElement>(null);
@@ -97,6 +100,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
   const [renderedKey, setRenderedKey] = useState<string>('');
   const [pageLinks, setPageLinks] = useState<PdfPageLink[]>([]);
   const [draftAnn, setDraftAnn] = useState<PdfAnnotation | null>(null);
+  const [snapshotRect, setSnapshotRect] = useState<PdfRect | null>(null);
   const [openNoteId, setOpenNoteId] = useState<string | null>(null);
   const [previewAnn, setPreviewAnn] = useState<PdfAnnotation | null>(null);
   const dragOriginRef = useRef<PdfPoint | null>(null);
@@ -344,6 +348,13 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
     e.preventDefault();
     const pt = toNormPoint(e);
 
+    if (activeTool === 'snapshot') {
+      e.currentTarget.setPointerCapture(e.pointerId);
+      dragOriginRef.current = pt;
+      setSnapshotRect({ x: pt.x, y: pt.y, width: 0, height: 0 });
+      return;
+    }
+
     if (activeTool === 'note' || activeTool === 'text') {
       const id = `ann-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const created: PdfAnnotation = {
@@ -408,6 +419,18 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
           )
         );
       }
+      return;
+    }
+
+    if (activeTool === 'snapshot' && dragOriginRef.current) {
+      const pt = toNormPoint(e);
+      const orig = dragOriginRef.current;
+      setSnapshotRect({
+        x: Math.min(orig.x, pt.x),
+        y: Math.min(orig.y, pt.y),
+        width: Math.abs(pt.x - orig.x),
+        height: Math.abs(pt.y - orig.y),
+      });
       return;
     }
 
@@ -493,6 +516,35 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
       }
       transformRef.current = null;
       setPreviewAnn(null);
+      return;
+    }
+
+    if (activeTool === 'snapshot' && snapshotRect) {
+      const captured = snapshotRect;
+      dragOriginRef.current = null;
+      setSnapshotRect(null);
+      const srcCanvas = canvasRef.current;
+      if (srcCanvas && captured.width >= 0.02 && captured.height >= 0.02) {
+        const { sx, sy, sw, sh } = computeSnapshotPixelRect(
+          captured,
+          srcCanvas.width,
+          srcCanvas.height
+        );
+        const outCanvas = document.createElement('canvas');
+        outCanvas.width = sw;
+        outCanvas.height = sh;
+        const outCtx = outCanvas.getContext('2d');
+        if (outCtx) {
+          outCtx.fillStyle = '#ffffff';
+          outCtx.fillRect(0, 0, sw, sh);
+          outCtx.drawImage(srcCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+          outCanvas.toBlob((blob) => {
+            if (blob && onSnapshotCaptured) {
+              onSnapshotCaptured(pageNumber, blob, sw, sh);
+            }
+          }, 'image/png');
+        }
+      }
       return;
     }
 
@@ -815,6 +867,23 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
         >
           {allAnnotations.map(renderSvgAnnotation)}
         </svg>
+
+        {snapshotRect && snapshotRect.width > 0.005 && snapshotRect.height > 0.005 && (
+          <div
+            data-testid="snapshot-marquee"
+            style={{
+              left: `${snapshotRect.x * 100}%`,
+              top: `${snapshotRect.y * 100}%`,
+              width: `${snapshotRect.width * 100}%`,
+              height: `${snapshotRect.height * 100}%`,
+            }}
+            className="pointer-events-none absolute z-30 border-2 border-dashed border-sky-500 bg-sky-500/15 shadow-[0_0_0_9999px_rgba(0,0,0,0.22)]"
+          >
+            <span className="absolute -top-5 left-0 rounded bg-sky-600 px-1.5 py-0.5 font-mono-tabular text-[10px] font-medium whitespace-nowrap text-white">
+              {Math.round(snapshotRect.width * displayWidth)} × {Math.round(snapshotRect.height * displayHeight)} px
+            </span>
+          </div>
+        )}
 
         {/* Interactive Bounding Box + Drag/Resize Handle for Selected Annotation */}
         {allAnnotations

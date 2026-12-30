@@ -8,6 +8,7 @@ import {
   computeBoundingRect,
   computeFitScale,
   computePixelDiffImageData,
+  computeSnapshotPixelRect,
   computeVisiblePageWindow,
   exportAnnotationsToMarkdown,
   flattenOutlineNodes,
@@ -351,5 +352,16 @@ test('computePixelDiffImageData detects identical, added ink, removed ink, and c
   assert.deepEqual(Array.from(res.diffRgba.slice(8, 11)), [244, 63, 94]);
   // Pixel 3 (color shift) => amber (245,158,11)
   assert.deepEqual(Array.from(res.diffRgba.slice(12, 15)), [245, 158, 11]);
+});
+
+test('computeSnapshotPixelRect converts normalized marquee to clamped pixel bounds', () => {
+  const rect = computeSnapshotPixelRect({ x: 0.25, y: 0.5, width: 0.5, height: 0.25 }, 800, 1000);
+  assert.deepEqual(rect, { sx: 200, sy: 500, sw: 400, sh: 250 });
+
+  const clamped = computeSnapshotPixelRect({ x: 0.9, y: 0.95, width: 0.5, height: 0.5 }, 400, 400);
+  assert.equal(clamped.sx, 360);
+  assert.equal(clamped.sw, 40);
+  assert.equal(clamped.sy, 380);
+  assert.equal(clamped.sh, 20);
 });
 

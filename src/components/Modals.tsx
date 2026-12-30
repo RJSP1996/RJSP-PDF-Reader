@@ -11,7 +11,9 @@ import {
   Crop,
   FilePlus2,
   FolderPlus,
+  FormInput,
   GripVertical,
+  ImageDown,
   KeyRound,
   Layers,
   Lock,
@@ -67,6 +69,8 @@ import {
   collectFontBytesForAnnotations,
   getSystemFontBytes,
 } from '../services/systemFontService';
+import { FormBuilderPanel } from './FormBuilderPanel';
+import { ExportConvertPanel } from './ExportConvertPanel';
 
 // ---------------------------------------------------------------------------
 // 1. Page & File Management Modal (Organize, Crop, Merge, Split, Compress, Create)
@@ -77,6 +81,8 @@ interface PageToolsModalProps {
   initialTab?:
     | 'organize'
     | 'crop'
+    | 'forms'
+    | 'export'
     | 'merge'
     | 'split'
     | 'create'
@@ -306,6 +312,8 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
   const [tab, setTab] = useState<
     | 'organize'
     | 'crop'
+    | 'forms'
+    | 'export'
     | 'merge'
     | 'split'
     | 'create'
@@ -318,6 +326,8 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
       ? initialTab
       : initialTab === 'organize' ||
         initialTab === 'crop' ||
+        initialTab === 'forms' ||
+        initialTab === 'export' ||
         initialTab === 'split' ||
         initialTab === 'watermark' ||
         initialTab === 'privacy' ||
@@ -840,6 +850,8 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
             [
               { id: 'organize', label: 'Organize & Compress', icon: Layers, needsDoc: true },
               { id: 'crop', label: 'Crop Pages', icon: Crop, needsDoc: true },
+              { id: 'forms', label: 'Form Builder', icon: FormInput, needsDoc: true },
+              { id: 'export', label: 'Export & Flatten', icon: ImageDown, needsDoc: true },
               { id: 'split', label: 'Split & Extract', icon: Scissors, needsDoc: true },
               { id: 'watermark', label: 'Watermark & Page #', icon: Stamp, needsDoc: true },
               { id: 'metadata', label: 'Metadata & Outline', icon: BookMarked, needsDoc: true },
@@ -2292,6 +2304,27 @@ export const PageToolsModal: React.FC<PageToolsModalProps> = ({
                 </div>
               </div>
             </div>
+          )}
+
+          {tab === 'forms' && activeDoc && (
+            <FormBuilderPanel
+              activeDoc={activeDoc}
+              proxy={proxy}
+              onApplyBytes={onReplaceActiveDocBytes}
+              onError={(msg) => setErrorMsg(msg)}
+              onStatus={(msg) => setStatusMsg(msg)}
+            />
+          )}
+
+          {tab === 'export' && activeDoc && (
+            <ExportConvertPanel
+              activeDoc={activeDoc}
+              proxy={proxy}
+              onReplaceActiveDocBytes={onReplaceActiveDocBytes}
+              onOpenNewDocBytes={onOpenNewDocBytes}
+              onError={(msg) => setErrorMsg(msg)}
+              onStatus={(msg) => setStatusMsg(msg)}
+            />
           )}
         </div>
       </div>

@@ -9,6 +9,7 @@ export type SidebarTab = 'thumbnails' | 'outline' | 'bookmarks' | 'attachments';
 export type AnnotationTool =
   | 'select'
   | 'hand'
+  | 'snapshot'
   | 'highlight'
   | 'underline'
   | 'strikethrough'
@@ -43,7 +44,7 @@ export interface PdfRect {
 export interface PdfAnnotation {
   id: string;
   pageNumber: number; // 1-indexed
-  type: Exclude<AnnotationTool, 'select' | 'hand'>;
+  type: Exclude<AnnotationTool, 'select' | 'hand' | 'snapshot'>;
   color: string; // Hex color e.g. #F59E0B
   opacity: number; // 0.1..1
   strokeWidth: number;

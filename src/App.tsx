@@ -4,6 +4,7 @@ import {
   AlertCircle,
   BookMarked,
   Bookmark,
+  Camera,
   ChevronLeft,
   ChevronRight,
   ChevronsDown,
@@ -13,12 +14,15 @@ import {
   FileSignature,
   FileText,
   FolderTree,
+  FormInput,
   GitCompareArrows,
   Grid,
   Hand,
   Highlighter,
+  ImageDown,
   Info,
   Layers,
+  LayoutGrid,
   Lock,
   Maximize,
   MessageSquarePlus,
@@ -27,6 +31,7 @@ import {
   Pause,
   Play,
   Plus,
+  Printer,
   RotateCw,
   Search,
   StickyNote,
@@ -116,6 +121,8 @@ import {
   PasswordModal,
 } from './components/Modals';
 import { PreferencesModal } from './components/PreferencesModal';
+import { AllToolsDrawer } from './components/AllToolsDrawer';
+import { PrintPreviewModal } from './components/PrintPreviewModal';
 import { getPageGapClass, mergeReaderSettings } from './utils/settingsUtils';
 
 import {
@@ -198,9 +205,20 @@ export default function App() {
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showSignatureModal, setShowSignatureModal] = useState(false);
   const [showCompareModal, setShowCompareModal] = useState(false);
+  const [showAllToolsDrawer, setShowAllToolsDrawer] = useState(false);
+  const [showPrintPreview, setShowPrintPreview] = useState(false);
+  const [capturedSnapshot, setCapturedSnapshot] = useState<{
+    pageNumber: number;
+    blob: Blob;
+    url: string;
+    widthPx: number;
+    heightPx: number;
+  } | null>(null);
   const [pageToolsInitialTab, setPageToolsInitialTab] = useState<
     | 'organize'
     | 'crop'
+    | 'forms'
+    | 'export'
     | 'merge'
     | 'split'
     | 'create'
@@ -1108,7 +1126,7 @@ export default function App() {
           saveDocument(activeDoc, false);
         } else if (k === 'p' && activeDoc) {
           e.preventDefault();
-          desktopBridge.printCurrentView();
+          setShowPrintPreview(true);
         } else if (k === 'f' && activeDoc) {
           e.preventDefault();
           setShowSearchBar(true);
@@ -1565,11 +1583,12 @@ export default function App() {
       },
       {
         id: 'print-pdf',
-        label: 'Print Document',
+        label: 'Print Preview (Size, N-Up & Booklet)',
         category: 'File',
         shortcut: 'Ctrl+P',
+        keywords: 'print preview n-up booklet saddle stitch duplex grayscale sheets',
         disabled: !activeDoc || Boolean(activeDoc.error),
-        run: () => desktopBridge.printCurrentView(),
+        run: () => setShowPrintPreview(true),
       },
       {
         id: 'toggle-annotate',
@@ -1726,6 +1745,40 @@ export default function App() {
         run: () => handleExportDocumentText('md'),
       },
       {
+        id: 'toggle-all-tools',
+        label: showAllToolsDrawer ? 'Hide All Tools Drawer' : 'Open All Tools Drawer',
+        category: 'View',
+        keywords: 'acrobat tools menu home drawer',
+        run: () => setShowAllToolsDrawer((s) => !s),
+      },
+      {
+        id: 'form-builder',
+        label: 'Prepare Form (Add Interactive Form Fields)',
+        category: 'Tools',
+        keywords: 'acroform create field text checkbox dropdown',
+        disabled: !activeDoc || Boolean(activeDoc.error),
+        run: () => setPageToolsInitialTab('forms'),
+      },
+      {
+        id: 'export-convert',
+        label: 'Export & Flatten (PNG, JPEG, ZIP, TXT)',
+        category: 'Tools',
+        keywords: 'export convert png jpeg jpg zip archive flatten lock',
+        disabled: !activeDoc || Boolean(activeDoc.error),
+        run: () => setPageToolsInitialTab('export'),
+      },
+      {
+        id: 'area-snapshot',
+        label: 'Area Snapshot Tool (Copy / Save Region)',
+        category: 'Tools',
+        keywords: 'screenshot snip capture copy image region',
+        disabled: !activeDoc || Boolean(activeDoc.error),
+        run: () => {
+          setActiveTool('snapshot');
+          showNotice('Drag across any PDF region to capture a snapshot');
+        },
+      },
+      {
         id: 'toggle-inspector',
         label: showRightPanel ? 'Hide Document Inspector' : 'Open Document Inspector',
         category: 'View',
@@ -1830,7 +1883,7 @@ export default function App() {
             label: 'Print...',
             shortcut: 'Ctrl+P',
             disabled: !activeDoc || Boolean(activeDoc.error),
-            onSelect: () => desktopBridge.printCurrentView(),
+            onSelect: () => setShowPrintPreview(true),
           },
           {
             label: 'Document Properties & Outline...',
@@ -1975,9 +2028,39 @@ export default function App() {
         label: 'Tools',
         items: [
           {
+            label: showAllToolsDrawer ? 'Hide All Tools Drawer' : 'All Tools Drawer',
+            onSelect: () => setShowAllToolsDrawer((s) => !s),
+          },
+          {
+            label: 'Prepare Form (Add Form Fields)...',
+            disabled: !activeDoc || Boolean(activeDoc.error),
+            onSelect: () => setPageToolsInitialTab('forms'),
+            separatorBefore: true,
+          },
+          {
+            label: 'Export & Flatten (PNG / JPEG / ZIP)...',
+            disabled: !activeDoc || Boolean(activeDoc.error),
+            onSelect: () => setPageToolsInitialTab('export'),
+          },
+          {
+            label: 'Print Preview (N-Up Layout)...',
+            shortcut: 'Ctrl+P',
+            disabled: !activeDoc || Boolean(activeDoc.error),
+            onSelect: () => setShowPrintPreview(true),
+          },
+          {
+            label: 'Area Snapshot Tool',
+            disabled: !activeDoc || Boolean(activeDoc.error),
+            onSelect: () => {
+              setActiveTool('snapshot');
+              showNotice('Drag across any PDF region to capture a snapshot');
+            },
+          },
+          {
             label: 'Organize & Compress Pages...',
             disabled: !activeDoc || Boolean(activeDoc.error),
             onSelect: () => setPageToolsInitialTab('organize'),
+            separatorBefore: true,
           },
           {
             label: 'Crop Pages...',
@@ -2197,7 +2280,7 @@ export default function App() {
         onOpenFile={handleTriggerOpenFile}
         onSave={() => activeDoc && saveDocument(activeDoc, false)}
         onSaveAs={() => activeDoc && saveDocument(activeDoc, true)}
-        onPrint={() => desktopBridge.printCurrentView()}
+        onPrint={() => (activeDoc && !activeDoc.error ? setShowPrintPreview(true) : desktopBridge.printCurrentView())}
         onOpenPageTools={() => setPageToolsInitialTab(activeDoc ? 'organize' : 'merge')}
         onCreatePdf={() => setPageToolsInitialTab('create')}
         onGoToPage={goToPage}
@@ -2389,11 +2472,19 @@ export default function App() {
           >
             {[
               {
+                id: 'all-tools',
+                title: 'All Tools Drawer',
+                icon: LayoutGrid,
+                active: showAllToolsDrawer,
+                onClick: () => setShowAllToolsDrawer((s) => !s),
+              },
+              {
                 id: 'select',
                 title: 'Select Tool',
                 icon: MousePointer2,
                 active: activeTool === 'select',
                 onClick: () => setActiveTool('select'),
+                dividerBefore: true,
               },
               {
                 id: 'hand',
@@ -2401,6 +2492,16 @@ export default function App() {
                 icon: Hand,
                 active: activeTool === 'hand',
                 onClick: () => setActiveTool('hand'),
+              },
+              {
+                id: 'snapshot',
+                title: 'Area Snapshot (Copy / Save Region)',
+                icon: Camera,
+                active: activeTool === 'snapshot',
+                onClick: () => {
+                  setActiveTool('snapshot');
+                  showNotice('Drag across any PDF region to capture a snapshot');
+                },
               },
               {
                 id: 'comment',
@@ -2429,6 +2530,14 @@ export default function App() {
                   setShowAnnotationBar(true);
                   setActiveTool('highlight');
                 },
+              },
+              {
+                id: 'forms',
+                title: 'Prepare Form (Add Form Fields)',
+                icon: FormInput,
+                active: pageToolsInitialTab === 'forms',
+                onClick: () => setPageToolsInitialTab('forms'),
+                dividerBefore: true,
               },
               {
                 id: 'sign',
@@ -2461,6 +2570,20 @@ export default function App() {
                 icon: Layers,
                 active: pageToolsInitialTab === 'organize',
                 onClick: () => setPageToolsInitialTab('organize'),
+              },
+              {
+                id: 'export',
+                title: 'Export & Flatten (PNG, JPEG, ZIP)',
+                icon: ImageDown,
+                active: pageToolsInitialTab === 'export',
+                onClick: () => setPageToolsInitialTab('export'),
+              },
+              {
+                id: 'print-preview',
+                title: 'Print Preview (N-Up & Booklet)',
+                icon: Printer,
+                active: showPrintPreview,
+                onClick: () => setShowPrintPreview(true),
               },
               {
                 id: 'compare',
@@ -2514,6 +2637,74 @@ export default function App() {
         )}
 
         {/* Left Navigation Sidebar */}
+        {/* Acrobat-style Collapsible All Tools Drawer */}
+        {showAllToolsDrawer && !isFullScreen && (
+          <AllToolsDrawer
+            hasDoc={Boolean(activeDoc && !activeDoc.error)}
+            onClose={() => setShowAllToolsDrawer(false)}
+            onSelectAction={(actionId) => {
+              setShowAllToolsDrawer(false);
+              switch (actionId) {
+                case 'comment':
+                  setShowAnnotationBar(true);
+                  break;
+                case 'text':
+                  setShowAnnotationBar(true);
+                  setActiveTool('text');
+                  break;
+                case 'highlight':
+                  setShowAnnotationBar(true);
+                  setActiveTool('highlight');
+                  break;
+                case 'image':
+                  setShowAnnotationBar(true);
+                  setActiveTool('image');
+                  break;
+                case 'stamp':
+                  setShowAnnotationBar(true);
+                  setActiveTool('stamp');
+                  break;
+                case 'snapshot':
+                  setActiveTool('snapshot');
+                  showNotice('Drag across any PDF region to capture a snapshot');
+                  break;
+                case 'forms':
+                  setPageToolsInitialTab('forms');
+                  break;
+                case 'export':
+                  setPageToolsInitialTab('export');
+                  break;
+                case 'print':
+                  setShowPrintPreview(true);
+                  break;
+                case 'sign':
+                  setShowSignatureModal(true);
+                  break;
+                case 'organize':
+                case 'crop':
+                case 'split':
+                case 'merge':
+                case 'create':
+                case 'metadata':
+                case 'security':
+                case 'privacy':
+                case 'watermark':
+                  setPageToolsInitialTab(actionId);
+                  break;
+                case 'compare':
+                  setShowCompareModal(true);
+                  break;
+                case 'search':
+                  setShowSearchBar(true);
+                  break;
+                case 'preferences':
+                  setShowSettingsModal(true);
+                  break;
+              }
+            }}
+          />
+        )}
+
         {activeDoc && showLeftSidebar && !isFullScreen && !activeDoc.error && (
           <LeftSidebar
             doc={activeDoc}
@@ -2822,6 +3013,19 @@ export default function App() {
                           showPageGrid={settings.showPageGrid}
                           warnExternalLinks={settings.warnExternalLinks}
                           onRequestExternalLink={(url) => setPendingExternalUrl(url)}
+                          onSnapshotCaptured={(pageNumber, blob, widthPx, heightPx) => {
+                            setCapturedSnapshot((prev) => {
+                              if (prev?.url) URL.revokeObjectURL(prev.url);
+                              return {
+                                pageNumber,
+                                blob,
+                                url: URL.createObjectURL(blob),
+                                widthPx,
+                                heightPx,
+                              };
+                            });
+                            setActiveTool('select');
+                          }}
                         />
                       );
                     })}
@@ -3161,6 +3365,76 @@ export default function App() {
         />
       )}
 
+      {capturedSnapshot && (
+        <div
+          className="no-print fixed right-5 bottom-11 z-40 flex items-center gap-3 rounded-lg border border-[#4a4a4a] bg-[#2b2b2b] p-3 text-xs text-[#f0f0f0] shadow-2xl"
+          data-testid="snapshot-result-bar"
+          role="dialog"
+          aria-label="Captured Snapshot"
+        >
+          <img
+            src={capturedSnapshot.url}
+            alt="Captured PDF region"
+            className="h-14 max-w-[110px] rounded border border-[#555555] bg-white object-contain"
+          />
+          <div className="space-y-1">
+            <div className="font-semibold">
+              Snapshot · Page {capturedSnapshot.pageNumber}
+            </div>
+            <div className="font-mono-tabular text-[11px] text-[#a8a8a8]">
+              {capturedSnapshot.widthPx} × {capturedSnapshot.heightPx} px
+            </div>
+            <div className="flex items-center gap-1.5 pt-0.5">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+                      await navigator.clipboard.write([
+                        new ClipboardItem({ 'image/png': capturedSnapshot.blob }),
+                      ]);
+                      showNotice('Snapshot copied to clipboard!');
+                    } else {
+                      showNotice('Clipboard image copy unavailable here — use Save PNG.');
+                    }
+                  } catch {
+                    showNotice('Could not copy image — use Save PNG instead.');
+                  }
+                }}
+                className="rounded bg-[var(--accent-color)] px-2.5 py-1 text-[11px] font-semibold text-white hover:brightness-110 cursor-pointer"
+              >
+                Copy Image
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const base = (activeDoc?.fileName || 'document').replace(/\.pdf$/i, '');
+                  triggerBrowserDownload(
+                    capturedSnapshot.blob,
+                    `${base}_p${capturedSnapshot.pageNumber}_snapshot.png`
+                  );
+                  showNotice('Snapshot saved as PNG');
+                }}
+                className="rounded border border-[#555555] bg-[#363636] px-2.5 py-1 text-[11px] font-medium hover:bg-[#444444] cursor-pointer"
+              >
+                Save PNG
+              </button>
+              <button
+                type="button"
+                aria-label="Dismiss snapshot"
+                onClick={() => {
+                  URL.revokeObjectURL(capturedSnapshot.url);
+                  setCapturedSnapshot(null);
+                }}
+                className="rounded p-1 text-[#a0a0a0] hover:bg-[#3e3e3e] hover:text-white cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {showSettingsModal && (
         <PreferencesModal
           settings={settings}
@@ -3170,6 +3444,15 @@ export default function App() {
           onUpdate={updateSettings}
           onReplaceAll={replaceAllSettings}
           onClose={() => setShowSettingsModal(false)}
+          onNotice={showNotice}
+        />
+      )}
+
+      {showPrintPreview && activeDoc && !activeDoc.error && (
+        <PrintPreviewModal
+          doc={activeDoc}
+          proxy={activeProxy}
+          onClose={() => setShowPrintPreview(false)}
           onNotice={showNotice}
         />
       )}

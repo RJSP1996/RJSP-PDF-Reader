@@ -4,7 +4,10 @@ import fs from 'node:fs';
 import { PDFDocument } from 'pdf-lib';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import {
+  addAcroFormFieldsToPdf,
   applyWatermarkAndHeaders,
+  buildBookletPrintPdf,
+  buildNUpPrintPdf,
   createPdfFromLocalFiles,
   cropPdfPages,
   rebuildPdfWithOrder,
@@ -338,4 +341,132 @@ test('updatePdfMetadataAndOutline updates info fields, preserves RJSP state, and
   assert.equal(outline?.[1]?.title, 'Chapter 2: Details');
   await task.destroy();
 });
+
+test('addAcroFormFieldsToPdf creates fillable text, multiline, checkbox, and dropdown fields', async () => {
+  const doc = await PDFDocument.create();
+  doc.addPage([612, 792]);
+  const initial = await doc.save();
+
+  const withFields = await addAcroFormFieldsToPdf(initial, [
+    {
+      id: 'f1',
+      fieldType: 'text',
+      name: 'full_name',
+      pageNumber: 1,
+      x: 0.1,
+      y: 0.1,
+      width: 0.4,
+      height: 0.05,
+      defaultValue: 'Rodney',
+    },
+    {
+      id: 'f2',
+      fieldType: 'text',
+      name: 'notes',
+      pageNumber: 1,
+      x: 0.1,
+      y: 0.2,
+      width: 0.5,
+      height: 0.12,
+      multiline: true,
+    },
+    {
+      id: 'f3',
+      fieldType: 'checkbox',
+      name: 'accept_terms',
+      pageNumber: 1,
+      x: 0.1,
+      y: 0.36,
+      width: 0.04,
+      height: 0.03,
+      checked: true,
+    },
+    {
+      id: 'f4',
+      fieldType: 'dropdown',
+      name: 'region',
+      pageNumber: 1,
+      x: 0.1,
+      y: 0.42,
+      width: 0.35,
+      height: 0.05,
+      options: ['APAC', 'EMEA', 'AMER'],
+      defaultValue: 'EMEA',
+    },
+  ]);
+
+  const reloaded = await PDFDocument.load(withFields);
+  const form = reloaded.getForm();
+  assert.equal(form.getFields().length, 4);
+  assert.equal(form.getTextField('full_name').getText(), 'Rodney');
+  assert.equal(form.getTextField('notes').isMultiline(), true);
+  assert.equal(form.getCheckBox('accept_terms').isChecked(), true);
+  assert.deepEqual(form.getDropdown('region').getOptions(), ['APAC', 'EMEA', 'AMER']);
+  assert.deepEqual(form.getDropdown('region').getSelected(), ['EMEA']);
+});
+
+test('buildNUpPrintPdf lays out 5 source pages across 3 landscape 2-up sheets', async () => {
+  const src = await PDFDocument.create();
+  for (let i = 0; i < 5; i++) {
+    const p = src.addPage([612, 792]);
+    p.drawText(`Page ${i + 1}`, { x: 40, y: 720, size: 18 });
+  }
+  const srcBytes = await src.save();
+
+  const outBytes = await buildNUpPrintPdf(srcBytes, {
+    pageNumbers: [1, 2, 3, 4, 5],
+    nUp: 2,
+    paper: 'letter',
+    orientation: 'landscape',
+    margins: 'small',
+    scaleMode: 'fit',
+    drawBorders: true,
+  });
+
+  const outDoc = await PDFDocument.load(outBytes);
+  assert.equal(outDoc.getPageCount(), 3);
+  const { width, height } = outDoc.getPage(0).getSize();
+  assert.equal(Math.round(width), 792);
+  assert.equal(Math.round(height), 612);
+});
+
+test('buildBookletPrintPdf creates saddle-stitch landscape spreads for both and front-only subsets', async () => {
+  const src = await PDFDocument.create();
+  for (let i = 0; i < 5; i++) {
+    const p = src.addPage([612, 792]);
+    p.drawText(`Page ${i + 1}`, { x: 40, y: 720, size: 18 });
+  }
+  const srcBytes = await src.save();
+
+  const bothBytes = await buildBookletPrintPdf(srcBytes, {
+    pageNumbers: [1, 2, 3, 4, 5],
+    subset: 'both',
+    binding: 'left',
+    paper: 'letter',
+    margins: 'small',
+    autoRotate: true,
+    drawBorders: true,
+    showFoldLine: true,
+  });
+  const bothDoc = await PDFDocument.load(bothBytes);
+  assert.equal(bothDoc.getPageCount(), 4);
+  const { width, height } = bothDoc.getPage(0).getSize();
+  assert.equal(Math.round(width), 792);
+  assert.equal(Math.round(height), 612);
+
+  const frontBytes = await buildBookletPrintPdf(srcBytes, {
+    pageNumbers: [1, 2, 3, 4, 5],
+    subset: 'front',
+    binding: 'right',
+    paper: 'a4',
+    margins: 'none',
+    autoRotate: true,
+    drawBorders: false,
+    showFoldLine: false,
+  });
+  const frontDoc = await PDFDocument.load(frontBytes);
+  assert.equal(frontDoc.getPageCount(), 2);
+});
+
+
 

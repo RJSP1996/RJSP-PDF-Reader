@@ -13,6 +13,22 @@ import {
 import fontkit from '@pdf-lib/fontkit';
 import type { PdfAnnotation, UserBookmark } from '../types/pdf';
 import { hexToRgbNorm } from './pdfUtils';
+import {
+  buildBookletSpreads,
+  chunkIntoSheets,
+  computeSheetCellRects,
+  fitPageInCell,
+  getMarginPoints,
+  getPaperDimensionsPt,
+  shouldAutoRotatePage,
+  type BookletBinding,
+  type BookletSubset,
+  type PrintMarginPreset,
+  type PrintNUp,
+  type PrintOrientation,
+  type PrintPaperSize,
+  type PrintScaleMode,
+} from './printLayoutUtils';
 
 const fontkitRegisteredDocs = new WeakSet<PDFDocument>();
 
@@ -1308,3 +1324,374 @@ export async function updatePdfMetadataAndOutline(
 
   return pdfDoc.save({ useObjectStreams: true });
 }
+
+export interface FormFieldDraft {
+  id: string;
+  fieldType: 'text' | 'checkbox' | 'dropdown';
+  name: string;
+  pageNumber: number; // 1-indexed
+  x: number; // normalized 0..1 from left
+  y: number; // normalized 0..1 from top
+  width: number; // normalized 0..1
+  height: number; // normalized 0..1
+  defaultValue?: string;
+  checked?: boolean;
+  multiline?: boolean;
+  options?: string[];
+}
+
+/**
+ * Adds interactive AcroForm fields (Text, Multi-line Text, Checkbox, Dropdown)
+ * directly to a PDF document so they are fillable across Acrobat, Edge, Chrome,
+ * and RJSP PDF Reader.
+ */
+export async function addAcroFormFieldsToPdf(
+  sourceBytes: Uint8Array,
+  drafts: FormFieldDraft[]
+): Promise<Uint8Array> {
+  if (!drafts || drafts.length === 0) {
+    throw new Error('Add at least one form field before applying.');
+  }
+
+  const pdfDoc = await PDFDocument.load(sourceBytes, { ignoreEncryption: true });
+  const form = pdfDoc.getForm();
+  const pages = pdfDoc.getPages();
+  const usedNames = new Set(form.getFields().map((f) => f.getName()));
+
+  const uniqueName = (raw: string, idx: number): string => {
+    const clean = (raw || `field_${idx + 1}`).trim().replace(/[^a-zA-Z0-9_.-]+/g, '_');
+    const base = clean || `field_${idx + 1}`;
+    if (!usedNames.has(base)) {
+      usedNames.add(base);
+      return base;
+    }
+    let counter = 2;
+    while (usedNames.has(`${base}_${counter}`)) counter++;
+    const candidate = `${base}_${counter}`;
+    usedNames.add(candidate);
+    return candidate;
+  };
+
+  for (let i = 0; i < drafts.length; i++) {
+    const d = drafts[i];
+    const pageIdx = Math.min(Math.max(0, Math.round(d.pageNumber) - 1), pages.length - 1);
+    const page = pages[pageIdx];
+    const { width: pw, height: ph } = page.getSize();
+
+    const clampedX = Math.min(0.98, Math.max(0, d.x));
+    const clampedY = Math.min(0.98, Math.max(0, d.y));
+    const clampedW = Math.min(1 - clampedX, Math.max(0.02, d.width));
+    const clampedH = Math.min(1 - clampedY, Math.max(0.02, d.height));
+
+    const pdfX = clampedX * pw;
+    const pdfW = Math.max(12, clampedW * pw);
+    const pdfH = Math.max(12, clampedH * ph);
+    const pdfY = Math.max(0, ph - (clampedY + clampedH) * ph);
+
+    const fieldName = uniqueName(d.name, i);
+
+    if (d.fieldType === 'checkbox') {
+      const cb = form.createCheckBox(fieldName);
+      const boxSize = Math.min(pdfW, pdfH, 28);
+      cb.addToPage(page, {
+        x: pdfX,
+        y: pdfY,
+        width: Math.max(12, boxSize),
+        height: Math.max(12, boxSize),
+        borderColor: rgb(0.28, 0.34, 0.44),
+        borderWidth: 1,
+        backgroundColor: rgb(0.97, 0.98, 1),
+      });
+      if (d.checked) cb.check();
+    } else if (d.fieldType === 'dropdown') {
+      const opts = (d.options ?? [])
+        .map((o) => o.trim())
+        .filter(Boolean);
+      const finalOpts = opts.length > 0 ? opts : ['Option 1', 'Option 2'];
+      const dd = form.createDropdown(fieldName);
+      dd.addOptions(finalOpts);
+      if (d.defaultValue && finalOpts.includes(d.defaultValue)) {
+        dd.select(d.defaultValue);
+      } else {
+        dd.select(finalOpts[0]);
+      }
+      dd.addToPage(page, {
+        x: pdfX,
+        y: pdfY,
+        width: pdfW,
+        height: Math.max(18, pdfH),
+        borderColor: rgb(0.28, 0.34, 0.44),
+        borderWidth: 1,
+        backgroundColor: rgb(0.97, 0.98, 1),
+      });
+    } else {
+      const tf = form.createTextField(fieldName);
+      if (d.multiline) tf.enableMultiline();
+      if (d.defaultValue) tf.setText(d.defaultValue);
+      tf.addToPage(page, {
+        x: pdfX,
+        y: pdfY,
+        width: pdfW,
+        height: Math.max(18, pdfH),
+        borderColor: rgb(0.28, 0.34, 0.44),
+        borderWidth: 1,
+        backgroundColor: rgb(0.97, 0.98, 1),
+      });
+    }
+  }
+
+  return pdfDoc.save({ useObjectStreams: true });
+}
+
+export interface NUpPrintPdfOptions {
+  pageNumbers: number[];
+  nUp: PrintNUp;
+  paper: PrintPaperSize;
+  orientation: PrintOrientation;
+  margins: PrintMarginPreset;
+  scaleMode: PrintScaleMode;
+  drawBorders: boolean;
+}
+
+/**
+ * Generates a lossless vector N-up PDF laid out across target sheets
+ * using pdf-lib embedPage so text and vector graphics remain sharp.
+ */
+export async function buildNUpPrintPdf(
+  sourceBytes: Uint8Array,
+  options: NUpPrintPdfOptions
+): Promise<Uint8Array> {
+  const srcDoc = await PDFDocument.load(sourceBytes, { ignoreEncryption: true });
+  const totalPages = srcDoc.getPageCount();
+  const validPages = options.pageNumbers.filter((p) => p >= 1 && p <= totalPages);
+  if (validPages.length === 0) {
+    throw new Error('No valid pages selected to export.');
+  }
+
+  const outDoc = await PDFDocument.create();
+  const { width: sheetW, height: sheetH } = getPaperDimensionsPt(
+    options.paper,
+    options.orientation
+  );
+  const marginPt = getMarginPoints(options.margins);
+  const gapPt = options.nUp > 1 ? 12 : 0;
+  const cells = computeSheetCellRects({
+    sheetWidth: sheetW,
+    sheetHeight: sheetH,
+    nUp: options.nUp,
+    orientation: options.orientation,
+    marginPt,
+    gapPt,
+  });
+
+  const embeddedMap = new Map<number, Awaited<ReturnType<PDFDocument['embedPage']>>>();
+  const uniquePages = Array.from(new Set(validPages));
+  for (const pNum of uniquePages) {
+    const srcPage = srcDoc.getPage(pNum - 1);
+    const embedded = await outDoc.embedPage(srcPage);
+    embeddedMap.set(pNum, embedded);
+  }
+
+  const sheets = chunkIntoSheets(validPages, options.nUp);
+  for (const sheetPages of sheets) {
+    const outPage = outDoc.addPage([sheetW, sheetH]);
+    // White paper base
+    outPage.drawRectangle({
+      x: 0,
+      y: 0,
+      width: sheetW,
+      height: sheetH,
+      color: rgb(1, 1, 1),
+    });
+
+    for (let i = 0; i < sheetPages.length; i++) {
+      const pNum = sheetPages[i];
+      const cell = cells[i];
+      const embedded = embeddedMap.get(pNum);
+      if (!cell || !embedded) continue;
+
+      const fitted = fitPageInCell(
+        embedded.width,
+        embedded.height,
+        cell.width,
+        cell.height,
+        options.scaleMode
+      );
+
+      // Convert top-down cell rect to PDF bottom-up coordinates
+      const drawX = cell.x + fitted.xOffset;
+      const drawY = sheetH - (cell.y + fitted.yOffset + fitted.height);
+
+      outPage.drawPage(embedded, {
+        x: drawX,
+        y: drawY,
+        width: fitted.width,
+        height: fitted.height,
+      });
+
+      if (options.drawBorders) {
+        outPage.drawRectangle({
+          x: drawX,
+          y: drawY,
+          width: fitted.width,
+          height: fitted.height,
+          borderColor: rgb(0.55, 0.58, 0.64),
+          borderWidth: 0.75,
+        });
+      }
+    }
+  }
+
+  return outDoc.save({ useObjectStreams: true });
+}
+
+export interface BookletPrintPdfOptions {
+  pageNumbers: number[];
+  subset: BookletSubset;
+  binding: BookletBinding;
+  sheetFrom?: number;
+  sheetTo?: number;
+  paper: PrintPaperSize;
+  margins: PrintMarginPreset;
+  autoRotate: boolean;
+  drawBorders: boolean;
+  showFoldLine: boolean;
+}
+
+/**
+ * Generates a lossless vector saddle-stitch booklet PDF matching Adobe Acrobat's
+ * Print > Booklet imposition (landscape 2-page spreads, blank padding to multiples of 4,
+ * Left/Right binding, Both/Front/Back subsets, and optional fold guide).
+ */
+export async function buildBookletPrintPdf(
+  sourceBytes: Uint8Array,
+  options: BookletPrintPdfOptions
+): Promise<Uint8Array> {
+  const srcDoc = await PDFDocument.load(sourceBytes, { ignoreEncryption: true });
+  const totalPages = srcDoc.getPageCount();
+  const validPages = options.pageNumbers.filter((p) => p >= 1 && p <= totalPages);
+  if (validPages.length === 0) {
+    throw new Error('No valid pages selected for booklet printing.');
+  }
+
+  const { spreads } = buildBookletSpreads({
+    pages: validPages,
+    subset: options.subset,
+    binding: options.binding,
+    sheetFrom: options.sheetFrom,
+    sheetTo: options.sheetTo,
+  });
+
+  if (spreads.length === 0) {
+    throw new Error('No booklet sheets match the selected sheet range.');
+  }
+
+  const outDoc = await PDFDocument.create();
+  const { width: sheetW, height: sheetH } = getPaperDimensionsPt(options.paper, 'landscape');
+  const outerMargin = getMarginPoints(options.margins);
+  const halfW = sheetW / 2;
+  const innerH = Math.max(10, sheetH - outerMargin * 2);
+
+  // Outer edges respect margin; pages meet cleanly at the center fold spine
+  const leftCell = {
+    x: outerMargin,
+    y: outerMargin,
+    width: Math.max(10, halfW - outerMargin),
+    height: innerH,
+  };
+  const rightCell = {
+    x: halfW,
+    y: outerMargin,
+    width: Math.max(10, halfW - outerMargin),
+    height: innerH,
+  };
+
+  const embeddedMap = new Map<number, Awaited<ReturnType<PDFDocument['embedPage']>>>();
+  const uniquePages = Array.from(new Set(validPages));
+  for (const pNum of uniquePages) {
+    const srcPage = srcDoc.getPage(pNum - 1);
+    embeddedMap.set(pNum, await outDoc.embedPage(srcPage));
+  }
+
+  for (const spread of spreads) {
+    const outPage = outDoc.addPage([sheetW, sheetH]);
+    outPage.drawRectangle({
+      x: 0,
+      y: 0,
+      width: sheetW,
+      height: sheetH,
+      color: rgb(1, 1, 1),
+    });
+
+    const slots: Array<{
+      pageNum: number | null;
+      cell: typeof leftCell;
+      alignToSpine: 'right' | 'left';
+    }> = [
+      { pageNum: spread.leftPage, cell: leftCell, alignToSpine: 'right' },
+      { pageNum: spread.rightPage, cell: rightCell, alignToSpine: 'left' },
+    ];
+
+    for (const slot of slots) {
+      if (slot.pageNum === null) continue;
+      const embedded = embeddedMap.get(slot.pageNum);
+      if (!embedded) continue;
+
+      const rotate =
+        options.autoRotate &&
+        shouldAutoRotatePage(embedded.width, embedded.height, slot.cell.width, slot.cell.height);
+      const effW = rotate ? embedded.height : embedded.width;
+      const effH = rotate ? embedded.width : embedded.height;
+      const fitted = fitPageInCell(effW, effH, slot.cell.width, slot.cell.height, 'fit');
+
+      // Align pages snugly toward the spine (center fold) just like Acrobat Booklet
+      const boxX =
+        slot.alignToSpine === 'right'
+          ? slot.cell.x + (slot.cell.width - fitted.width)
+          : slot.cell.x;
+      const boxY = sheetH - (slot.cell.y + fitted.yOffset + fitted.height);
+
+      if (rotate) {
+        outPage.drawPage(embedded, {
+          x: boxX + fitted.width,
+          y: boxY,
+          width: fitted.height,
+          height: fitted.width,
+          rotate: degrees(90),
+        });
+      } else {
+        outPage.drawPage(embedded, {
+          x: boxX,
+          y: boxY,
+          width: fitted.width,
+          height: fitted.height,
+        });
+      }
+
+      if (options.drawBorders) {
+        outPage.drawRectangle({
+          x: boxX,
+          y: boxY,
+          width: fitted.width,
+          height: fitted.height,
+          borderColor: rgb(0.55, 0.58, 0.64),
+          borderWidth: 0.75,
+        });
+      }
+    }
+
+    if (options.showFoldLine) {
+      outPage.drawLine({
+        start: { x: halfW, y: 0 },
+        end: { x: halfW, y: sheetH },
+        thickness: 0.6,
+        color: rgb(0.55, 0.6, 0.68),
+        dashArray: [5, 4],
+      });
+    }
+  }
+
+  return outDoc.save({ useObjectStreams: true });
+}
+
+

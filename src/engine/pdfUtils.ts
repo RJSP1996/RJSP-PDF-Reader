@@ -771,3 +771,17 @@ export function computePixelDiffImageData(
     changePercent,
   };
 }
+
+export function computeSnapshotPixelRect(
+  normRect: PdfRect,
+  canvasWidth: number,
+  canvasHeight: number
+): { sx: number; sy: number; sw: number; sh: number } {
+  const cw = Math.max(1, Math.round(canvasWidth));
+  const ch = Math.max(1, Math.round(canvasHeight));
+  const sx = Math.min(cw - 1, Math.max(0, Math.round(clampNormCoord(normRect.x) * cw)));
+  const sy = Math.min(ch - 1, Math.max(0, Math.round(clampNormCoord(normRect.y) * ch)));
+  const sw = Math.min(cw - sx, Math.max(1, Math.round(normRect.width * cw)));
+  const sh = Math.min(ch - sy, Math.max(1, Math.round(normRect.height * ch)));
+  return { sx, sy, sw, sh };
+}
